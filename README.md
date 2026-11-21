@@ -16,6 +16,11 @@ From 0.3.9, previews are signed with one persistent development key and install 
 each other. Moving from 0.3.8 or earlier needs a one-time uninstall of the dev app
 (older previews used throwaway keys). See [release notes](docs/RELEASE-0.3.9.md).
 
+## 0.3.11 — Android downloads
+
+Page-generated files up to 20 MB can be saved with the Android file picker.
+See [release notes](docs/RELEASE-0.3.11.md).
+
 ## 0.3.10 — private mode hardening
 
 Closes a WebRTC IP leak through page-created frames, shields background workers,

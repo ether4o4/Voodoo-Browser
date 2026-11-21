@@ -417,7 +417,7 @@ final class ExtensionHost {
             case "open-panel":{String path=panelPath(e);if(path==null)throw new Exception("No side panel.");showPopup(e,path);reply(proxy,rid,null,null);return;}
             case "close-page":{if(e.popup!=null&&self.kind.equals("page")&&!a.tabs.contains(self.view))e.popup.dismiss();else if(a.tabs.contains(self.view))a.closeTab(self.view);return;}
             case "notify":Toast.makeText(a,req.optString("title")+(req.optString("message").isEmpty()?"":"\n"+req.optString("message")),Toast.LENGTH_LONG).show();reply(proxy,rid,null,null);return;
-            case "download":{String u=resolve(e,req.getString("url"));a.download(u,WebSettings.getDefaultUserAgent(a),req.optString("filename").isEmpty()?null:"attachment; filename=\""+req.optString("filename").replaceAll("[\"/\\\\]","_")+"\"",null);reply(proxy,rid,(int)(System.currentTimeMillis()%100000),null);return;}
+            case "download":{String u=resolve(e,req.getString("url"));a.download(self.view,u,WebSettings.getDefaultUserAgent(a),req.optString("filename").isEmpty()?null:"attachment; filename=\""+req.optString("filename").replaceAll("[\"/\\\\]","_")+"\"",null);reply(proxy,rid,(int)(System.currentTimeMillis()%100000),null);return;}
             case "cookies-get":case "cookies-all":{
                 String url=req.optString("url");if(!hostAllowed(e,url))throw new Exception("No host permissions for cookies at url: \""+url+"\".");if(!e.has("cookies"))throw new Exception("Missing \"cookies\" permission.");
                 JSONArray all=cookies(url,req.optString("name",""));reply(proxy,rid,op.equals("cookies-get")?(all.length()==0?null:all.get(0)):all,null);return;

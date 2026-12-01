@@ -26,7 +26,8 @@ public class MainActivity extends Activity {
     android.content.SharedPreferences prefs;PinStore pins;RecentSites recentSites;SecureKeys keys;WebViewAssetLoader assets;ScriptCoordinator scripts;ScriptDiscovery discovery;LocalScriptAi localAi;VoiceController voice;ExtensionHost extensions;PrivacyMode privacy;
     LinearLayout layout,pinBar,pinStrip,navigationBar;Button workspaceButton;FrameLayout content;EditText address;ProgressBar progress;Button tabButton;
     ImageButton navigationToggle;NavigationPreference navigationPreference;
-    WebView current,lastSite,blobSource;ValueCallback<Uri[]> chooser;String exportText;ValueCallback<String> exportReply;String blobNonce,blobExportMime,blobExportName;byte[] blobExportBytes;
+    WebView current,lastSite;ValueCallback<Uri[]> chooser;String exportText;ValueCallback<String> exportReply;
+    volatile BlobDownload blobDownload;
     View fullScreen;WebChromeClient.CustomViewCallback fullScreenCallback;
     String engine;boolean alive=true;
     static BridgeRuntime bridgeRuntime;
@@ -34,6 +35,7 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle saved){super.onCreate(saved);
         bridge(this).attach(this);
+        BlobDownload.clearStaleFiles(getCacheDir());
         prefs=getSharedPreferences("voodoo_data_v1",MODE_PRIVATE);keys=new SecureKeys(this);pins=new PinStore(prefs);recentSites=new RecentSites(prefs);
         navigationPreference=new NavigationPreference(prefs);
         assets=new WebViewAssetLoader.Builder().addPathHandler("/assets/",new WebViewAssetLoader.AssetsPathHandler(this)).build();
@@ -101,7 +103,7 @@ public class MainActivity extends Activity {
                     return true;
                 }
                 if(webUrl(u)){if(u.startsWith("http://")){view.loadUrl(normalize(u));return true;}return false;}if(r.hasGesture()&&("mailto".equals(r.getUrl().getScheme())||"tel".equals(r.getUrl().getScheme()))){new AlertDialog.Builder(MainActivity.this).setTitle(label("Open another app?",GOLD)).setMessage(u).setNegativeButton("Cancel",null).setPositiveButton("Open",(d,w)->{try{startActivity(new Intent(Intent.ACTION_VIEW,r.getUrl()));}catch(Exception e){toast("No app can open this link.");}}).show();}return true;}
-            @Override public void onPageStarted(WebView view,String u,android.graphics.Bitmap icon){if(!alive||!tabs.contains(view))return;if(blobSource==view&&blobNonce!=null)clearBlobExport();voice.leaving(view);scripts.navigating(view);extensions.tabUpdated(view,u,"loading");bridge(MainActivity.this).onNavigation(view,u);ai.cancelPrefix(System.identityHashCode(view)+":");RecentSites.Visit visit=recentVisits.get(view);if(visit!=null)visit.start();initialUrls.put(view,u);if(view==current){showAddress(u);progress.setVisibility(View.VISIBLE);discovery.attach(view);}if(!local(u))lastSite=view;}
+            @Override public void onPageStarted(WebView view,String u,android.graphics.Bitmap icon){if(!alive||!tabs.contains(view))return;cancelBlobRead(view);voice.leaving(view);scripts.navigating(view);extensions.tabUpdated(view,u,"loading");bridge(MainActivity.this).onNavigation(view,u);ai.cancelPrefix(System.identityHashCode(view)+":");RecentSites.Visit visit=recentVisits.get(view);if(visit!=null)visit.start();initialUrls.put(view,u);if(view==current){showAddress(u);progress.setVisibility(View.VISIBLE);discovery.attach(view);}if(!local(u))lastSite=view;}
             @Override public void onPageFinished(WebView view,String u){if(!alive||!tabs.contains(view))return;scripts.finished(view);extensions.tabUpdated(view,u,"complete");RecentSites.Visit visit=recentVisits.get(view);if(visit!=null&&visit.finish(u,view.getUrl())&&view==current)recordRecentSite(view);initialUrls.put(view,u);if(view==current){showAddress(u);progress.setVisibility(View.GONE);discovery.attach(view);}homeActive(view,view==current);saveTabs();bridge(MainActivity.this).pageFinished(view,u);}
             @Override public void onReceivedSslError(WebView view,android.webkit.SslErrorHandler handler,android.net.http.SslError error){RecentSites.Visit visit=recentVisits.get(view);if(visit!=null)visit.sslFailure(error.getUrl(),view.getUrl(),initialUrls.get(view));handler.cancel();if(Objects.equals(error.getUrl(),view.getUrl())||Objects.equals(error.getUrl(),initialUrls.get(view)))bridge(MainActivity.this).pageFailed(view,error.getUrl());toast("The site's secure connection could not be verified.");}
             @Override public void onReceivedError(WebView view,WebResourceRequest r,WebResourceError e){if(r.isForMainFrame()){bridge(MainActivity.this).pageFailed(view,r.getUrl().toString());RecentSites.Visit visit=recentVisits.get(view);if(visit!=null)visit.fail();if(view==current){progress.setVisibility(View.GONE);toast("Page failed to load: "+e.getDescription());}}}
@@ -150,7 +152,7 @@ public class MainActivity extends Activity {
     void hideFullscreen(){if(fullScreen!=null){((FrameLayout)getWindow().getDecorView()).removeView(fullScreen);fullScreen=null;if(fullScreenCallback!=null)fullScreenCallback.onCustomViewHidden();fullScreenCallback=null;}}
     void showTab(WebView view){if(current!=null&&current!=view){voice.leaving(current);homeActive(current,false);current.onPause();}current=view;content.removeAllViews();content.addView(view,new FrameLayout.LayoutParams(-1,-1));view.onResume();String deferred=deferredTabs.remove(view);if(deferred!=null)view.loadUrl(deferred);discovery.attach(view);homeActive(view,true);recordRecentSite(view);if(!local(tabUrl(view)))lastSite=view;showAddress(tabUrl(view));tabButton.setContentDescription("Tabs ("+tabs.size()+")");saveTabs();extensions.activated(view);}
     void discardTab(WebView view,boolean rendererGone){
-        if(blobSource==view&&blobNonce!=null)clearBlobExport();
+        cancelBlobRead(view);
         if(!tabs.contains(view))return;bridge(this).closed(view,rendererGone);voice.leaving(view);
         if(rendererGone)scripts.rendererGone(view);else scripts.remove(view,true);extensions.closed(view);
         ai.cancelPrefix(System.identityHashCode(view)+":");tabs.remove(view);recentVisits.remove(view);deferredTabs.remove(view);initialUrls.remove(view);
@@ -264,7 +266,7 @@ public class MainActivity extends Activity {
         for(String group:PinStore.GROUPS){if(group.equals("favorites"))continue;EditText field=new EditText(this);field.setSingleLine(true);field.setText(pins.name(group));field.setHint(group);field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(20)});fields.put(group,field);box.addView(field);}
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Rename pin groups").setView(box).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();dialog.setOnShowListener(ignored->dialog.getButton(-1).setOnClickListener(v->{try{JSONObject input=new JSONObject();for(Map.Entry<String,EditText> e:fields.entrySet())input.put(e.getKey(),e.getValue().getText().toString());JSONObject options=object(prefs.getString("options","{}"));options.put("workspaceNames",PinStore.workspaceNames(input));if(!prefs.edit().putString("options",options.toString()).commit())throw new Exception("Names could not be saved.");refreshPinBar();notifyHome(null);dialog.dismiss();}catch(Exception e){toast(e.getMessage());}}));dialog.show();
     }
-    void toolsMenu(){CharSequence[] items={label("AI chat",SEAFOAM),label("Workbench",PINK),label("Page tools",CYAN),label("Bookmarks & notes",SEAFOAM),"Downloads","Settings",label("ChatGPT Browser Bridge",GOLD),"Writing archive",label("Device link",CYAN),"Send tab to PC",label("Extensions",GOLD),label(privacy.active?"Leave private mode":"Private mode",PINK)};new AlertDialog.Builder(this).setTitle(label("Tools",PINK)).setItems(items,(d,n)->{switch(n){
+    void toolsMenu(){CharSequence[] items={label("AI chat",SEAFOAM),label("Workbench",PINK),label("Page tools",CYAN),label("Bookmarks & notes",SEAFOAM),"Downloads","Settings",label("ChatGPT Browser Bridge",GOLD),"Writing archive",label("Device link",CYAN),"Send tab to PC",label("Extensions",GOLD),label(privacy.active?"Leave private mode":"Private mode",PINK),"Check for Android updates"};new AlertDialog.Builder(this).setTitle(label("Tools",PINK)).setItems(items,(d,n)->{switch(n){
         case 0:runTool(0);break;case 1:runTool(1);break;
         case 2:toolGroup("Page tools",CYAN,new int[]{2,3,4,5,9,10,11,12});break;
         case 3:toolGroup("Bookmarks & notes",SEAFOAM,new int[]{6,7,8});break;
@@ -273,6 +275,7 @@ public class MainActivity extends Activity {
         case 9:try{WebView shared=site();if(shared==null)throw new Exception();String sharedUrl=SyncData.https(shared.getUrl());startActivity(new Intent(this,SyncActivity.class).putExtra("shareUrl",sharedUrl).putExtra("shareTitle",shared.getTitle()));}catch(Exception e){toast("Open an HTTPS website tab first.");}break;
         case 10:extensions.menu();break;
         case 11:privacy.toggle();break;
+        case 12:newTab("https://github.com/ether4o4/Voodoo-Browser/releases/tag/mobile-preview");break;
     }}).show();}
     void toolGroup(String title,int color,int[] actions){CharSequence[] items=new CharSequence[actions.length];for(int i=0;i<actions.length;i++)items[i]=TOOL_LABELS[actions[i]];new AlertDialog.Builder(this).setTitle(label(title,color)).setItems(items,(d,n)->runTool(actions[n])).setNegativeButton("Back",(d,w)->toolsMenu()).show();}
     void runTool(int n){try{switch(n){
@@ -294,37 +297,161 @@ public class MainActivity extends Activity {
     void download(WebView source,String url,String ua,String disposition,String mime){
         if(privacy.active&&privacy.usingTor){toast("Downloads are off while Tor is on: Android's downloader does not use Tor and would reveal your IP address.");return;}
         if(url!=null&&url.startsWith("blob:")){
-            if(blobSource!=null){toast("Finish or cancel the current download first.");return;}
-            String name=URLUtil.guessFileName(url,disposition,mime);if(name==null||name.trim().isEmpty()||name.equals("downloadfile.bin"))name="Voodoo-download"+extensionForMime(mime);
-            String token=UUID.randomUUID().toString();blobNonce=token;blobSource=source;
-            String script="(async()=>{try{const r=await fetch("+JSONObject.quote(url)+");if(!r.ok)throw new Error('Blob read failed');const b=await r.blob();if(b.size>20000000)throw new Error('File exceeds the 20 MB in-app blob limit');const fr=new FileReader();fr.onload=()=>window.VoodooBlobDownload.save("+JSONObject.quote(token)+",String(fr.result),b.type||"+JSONObject.quote(mime==null?"application/octet-stream":mime)+","+JSONObject.quote(name)+");fr.onerror=()=>window.VoodooBlobDownload.fail("+JSONObject.quote(token)+",'Could not read this file.');fr.readAsDataURL(b);}catch(e){window.VoodooBlobDownload.fail("+JSONObject.quote(token)+",String(e&&e.message||e));}})();";
-            source.evaluateJavascript(script,null);
-            layout.postDelayed(()->{
-                if(token.equals(blobNonce)){
-                    clearBlobExport();
-                    toast("Download timed out. Tap the file to try again.");
-                }
-            },60000);
+            startBlobDownload(source,url,disposition,mime);
             return;
         }
         if(url==null||!url.startsWith("https://")){toast("Only HTTPS and page-generated blob downloads are supported.");return;}
         String name=URLUtil.guessFileName(url,disposition,mime);new AlertDialog.Builder(this).setTitle(label("Download file?",GOLD)).setMessage(name+"\\n"+Uri.parse(url).getHost()).setNegativeButton("Cancel",null).setPositiveButton("Download",(d,w)->{try{DownloadManager.Request request=new DownloadManager.Request(Uri.parse(url)).setTitle(name).setMimeType(mime).setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED).setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,name);request.addRequestHeader("User-Agent",ua);String cookie=privacy.cookies(url);if(cookie!=null)request.addRequestHeader("Cookie",cookie);((DownloadManager)getSystemService(DOWNLOAD_SERVICE)).enqueue(request);toast("Download started.");}catch(Exception e){toast("Download could not start.");}}).show();
     }
     String extensionForMime(String mime){if(mime==null)return ".bin";if(mime.contains("csv"))return ".csv";if(mime.contains("pdf"))return ".pdf";if(mime.contains("spreadsheet")||mime.contains("excel"))return ".xlsx";if(mime.contains("json"))return ".json";if(mime.startsWith("text/"))return ".txt";return ".bin";}
-    final class BlobDownloadBridge{
-        final WebView owner;BlobDownloadBridge(WebView view){owner=view;}
-        @JavascriptInterface public void save(String token,String dataUrl,String mime,String filename){
-            runOnUiThread(()->{if(blobNonce==null||!blobNonce.equals(token)||blobSource!=owner)return;try{
-                int comma=dataUrl==null?-1:dataUrl.indexOf(',');if(comma<0||!dataUrl.substring(0,comma).contains(";base64"))throw new IOException("Invalid blob data.");
-                byte[] bytes=android.util.Base64.decode(dataUrl.substring(comma+1),android.util.Base64.DEFAULT);if(bytes.length>20000000)throw new IOException("File exceeds the 20 MB in-app blob limit.");
-                blobNonce=null;blobExportBytes=bytes;blobExportMime=mime==null||mime.isEmpty()?"application/octet-stream":mime;blobExportName=filename==null||filename.trim().isEmpty()?"Voodoo-download.bin":filename.replace('/', '-').replace('\\', '-');
-                Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(blobExportMime).putExtra(Intent.EXTRA_TITLE,blobExportName);startActivityForResult(intent,13);
-            }catch(Exception e){clearBlobExport();toast(e.getMessage()==null?"Could not prepare the download.":e.getMessage());}});
+    void startBlobDownload(WebView source,String url,String disposition,String mime){
+        if(blobDownload!=null){toast("Finish or cancel the current download first.");return;}
+        String name=URLUtil.guessFileName(url,disposition,mime);
+        if(name==null||name.trim().isEmpty()||name.equals("downloadfile.bin"))name="Voodoo-download"+extensionForMime(mime);
+        BlobDownload transfer;
+        try {
+            transfer=new BlobDownload(source,getCacheDir(),name);
+        } catch(IOException e) {
+            toast("Could not create a temporary download file.");
+            return;
         }
-        @JavascriptInterface public void fail(String token,String reason){runOnUiThread(()->{if(blobNonce==null||!blobNonce.equals(token)||blobSource!=owner)return;clearBlobExport();toast(reason==null||reason.isEmpty()?"Could not read the page-generated download.":reason);});}
+        blobDownload=transfer;
+        String script=String.format(Locale.ROOT,"""
+                (async (url, token, fallbackMime, chunkSize) => {
+                    const bridge = window.VoodooBlobDownload;
+                    try {
+                        const response = await fetch(url);
+                        if (!response.ok || !response.body) throw new Error('Blob read failed');
+                        const reader = response.body.getReader();
+                        try {
+                            while (true) {
+                                const { done, value } = await reader.read();
+                                if (done) break;
+                                for (let offset = 0; offset < value.length; offset += chunkSize) {
+                                    const chunk = value.subarray(offset, offset + chunkSize);
+                                    const encoded = btoa(String.fromCharCode(...chunk));
+                                    if (!bridge.append(token, encoded)) return;
+                                }
+                            }
+                            bridge.finish(token, response.headers.get('Content-Type') || fallbackMime);
+                        } finally {
+                            await reader.cancel();
+                        }
+                    } catch (error) {
+                        bridge.fail(token, String(error.message || error));
+                    }
+                })(%s, %s, %s, %d);
+                """, JSONObject.quote(url), JSONObject.quote(transfer.token),
+                    JSONObject.quote(mime==null||mime.isEmpty()?"application/octet-stream":mime),
+                    BlobDownload.CHUNK_BYTES);
+        source.evaluateJavascript(script,null);
+        watchBlobDownload(transfer,BlobDownload.IDLE_TIMEOUT_MS);
     }
-    void clearBlobExport(){blobNonce=null;blobSource=null;blobExportBytes=null;blobExportMime=null;blobExportName=null;}
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==10&&chooser!=null){chooser.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result,data));chooser=null;}else if(request==12){if(result==RESULT_OK&&data!=null)extensions.picked(data.getData());}else if(request==11&&exportText!=null){String text=exportText;ValueCallback<String> cb=exportReply;exportText=null;exportReply=null;if(result!=RESULT_OK||data==null||data.getData()==null){if(cb!=null)cb.onReceiveValue("cancelled");return;}Uri uri=data.getData();io.execute(()->{try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){if(out==null)throw new IOException();out.write(text.getBytes(StandardCharsets.UTF_8));runOnUiThread(()->{toast("File saved.");if(cb!=null)cb.onReceiveValue("saved");});}catch(Exception e){runOnUiThread(()->{toast("Could not save this file.");if(cb!=null)cb.onReceiveValue("cancelled");});}});}else if(request==13){byte[] bytes=blobExportBytes;Uri uri=result==RESULT_OK&&data!=null?data.getData():null;clearBlobExport();if(uri==null||bytes==null){toast("Download cancelled.");return;}io.execute(()->{try(OutputStream out=getContentResolver().openOutputStream(uri,"w")){if(out==null)throw new IOException();out.write(bytes);runOnUiThread(()->toast("File saved to your selected location."));}catch(Exception e){runOnUiThread(()->toast("Could not save the downloaded file."));}});}}
+
+    void watchBlobDownload(BlobDownload transfer,long delay){
+        layout.postDelayed(()->{
+            if(blobDownload!=transfer||transfer.isReady())return;
+            long remaining=transfer.idleTimeRemaining();
+            if(remaining>0)watchBlobDownload(transfer,remaining);
+            else failBlobDownload(transfer,"Download stalled. Tap the file to try again.");
+        },delay);
+    }
+
+    void cancelBlobRead(WebView view){
+        BlobDownload transfer=blobDownload;
+        if(transfer!=null&&transfer.owner==view&&!transfer.isReady())clearBlobDownload();
+    }
+
+    void clearBlobDownload(){
+        BlobDownload transfer=blobDownload;
+        blobDownload=null;
+        if(transfer!=null)transfer.discard();
+    }
+
+    void failBlobDownload(BlobDownload transfer,String reason){
+        if(blobDownload!=transfer)return;
+        clearBlobDownload();
+        toast(reason);
+    }
+
+    final class BlobDownloadBridge{
+        final WebView owner;
+        BlobDownloadBridge(WebView view){owner=view;}
+
+        private BlobDownload findTransfer(String token){
+            BlobDownload transfer=blobDownload;
+            return transfer!=null&&transfer.owner==owner&&transfer.token.equals(token)?transfer:null;
+        }
+
+        @JavascriptInterface public boolean append(String token,String encoded){
+            BlobDownload transfer=findTransfer(token);
+            if(transfer==null)return false;
+            try {
+                transfer.append(encoded);
+                return true;
+            } catch(IOException|IllegalArgumentException e) {
+                runOnUiThread(()->failBlobDownload(transfer,"Could not write the temporary download file."));
+                return false;
+            }
+        }
+
+        @JavascriptInterface public void finish(String token,String mime){
+            BlobDownload transfer=findTransfer(token);
+            if(transfer==null)return;
+            try {
+                if(!transfer.finish())return;
+                runOnUiThread(()->{
+                    if(blobDownload!=transfer)return;
+                    try {
+                        Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE).setType(mime)
+                                .putExtra(Intent.EXTRA_TITLE,transfer.name);
+                        startActivityForResult(intent,13);
+                    } catch(RuntimeException e) {
+                        failBlobDownload(transfer,"Could not open the Android file picker.");
+                    }
+                });
+            } catch(IOException e) {
+                runOnUiThread(()->failBlobDownload(transfer,"Could not finish the temporary download file."));
+            }
+        }
+
+        @JavascriptInterface public void fail(String token,String reason){
+            BlobDownload transfer=findTransfer(token);
+            if(transfer!=null&&!transfer.isReady()){
+                runOnUiThread(()->failBlobDownload(transfer,
+                        reason==null||reason.isEmpty()?"Could not read the page-generated download.":reason));
+            }
+        }
+    }
+
+    void saveBlobDownload(int result,Intent data){
+        BlobDownload transfer=blobDownload;
+        Uri uri=result==RESULT_OK&&data!=null?data.getData():null;
+        if(transfer==null||!transfer.isReady()||uri==null){
+            clearBlobDownload();
+            return;
+        }
+        io.execute(()->{
+            try(InputStream in=new FileInputStream(transfer.file)){
+                try(OutputStream out=getContentResolver().openOutputStream(uri,"w")){
+                    if(out==null)throw new IOException("Could not open destination.");
+                    byte[] buffer=new byte[64*1024];
+                    int count;
+                    while((count=in.read(buffer))!=-1)out.write(buffer,0,count);
+                }
+                runOnUiThread(()->toast("File saved to your selected location."));
+            } catch(IOException|RuntimeException e) {
+                runOnUiThread(()->toast("Could not save the downloaded file."));
+            } finally {
+                runOnUiThread(()->{
+                    if(blobDownload==transfer)clearBlobDownload();
+                });
+            }
+        });
+    }
+
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==10&&chooser!=null){chooser.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result,data));chooser=null;}else if(request==12){if(result==RESULT_OK&&data!=null)extensions.picked(data.getData());}else if(request==11&&exportText!=null){String text=exportText;ValueCallback<String> cb=exportReply;exportText=null;exportReply=null;if(result!=RESULT_OK||data==null||data.getData()==null){if(cb!=null)cb.onReceiveValue("cancelled");return;}Uri uri=data.getData();io.execute(()->{try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){if(out==null)throw new IOException();out.write(text.getBytes(StandardCharsets.UTF_8));runOnUiThread(()->{toast("File saved.");if(cb!=null)cb.onReceiveValue("saved");});}catch(Exception e){runOnUiThread(()->{toast("Could not save this file.");if(cb!=null)cb.onReceiveValue("cancelled");});}});}else if(request==13){saveBlobDownload(result,data);}}
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){super.onRequestPermissionsResult(request,permissions,results);if(request==VoiceController.PERMISSION&&voice!=null)voice.permissionResult(results.length>0&&results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED);}
     @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);if(webUrl(intent.getDataString()))newTab(normalize(intent.getDataString()));}
     @Override protected void onStart(){super.onStart();bridge(this).foreground(true);}
@@ -333,6 +460,6 @@ public class MainActivity extends Activity {
     @Override protected void onResume(){super.onResume();if(current!=null){current.onResume();homeActive(current,true);}if(discovery!=null)discovery.checkUpdates();}
     @Override public void onBackPressed(){if(fullScreen!=null)hideFullscreen();else if(current!=null&&current.canGoBack())current.goBack();else if(current!=null&&local(current.getUrl())&&site()!=null)showTab(site());else super.onBackPressed();}
     @Override public void onTrimMemory(int level){super.onTrimMemory(level);if(level>=ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW&&localAi!=null){localAi.unload();localAi.pause();}}
-    @Override protected void onDestroy(){alive=false;bridge(this).detach(this);ai.cancelAll();if(scripts!=null)scripts.close();if(discovery!=null)discovery.close();if(localAi!=null)localAi.close();if(voice!=null)voice.close();if(extensions!=null)extensions.close();if(privacy!=null)privacy.close();io.shutdownNow();if(chooser!=null)chooser.onReceiveValue(null);for(WebView v:new ArrayList<>(tabs))v.destroy();tabs.clear();if(privacy!=null)privacy.wipeAfterClose();current=null;lastSite=null;recentVisits.clear();deferredTabs.clear();initialUrls.clear();super.onDestroy();}
+    @Override protected void onDestroy(){alive=false;clearBlobDownload();bridge(this).detach(this);ai.cancelAll();if(scripts!=null)scripts.close();if(discovery!=null)discovery.close();if(localAi!=null)localAi.close();if(voice!=null)voice.close();if(extensions!=null)extensions.close();if(privacy!=null)privacy.close();io.shutdownNow();if(chooser!=null)chooser.onReceiveValue(null);for(WebView v:new ArrayList<>(tabs))v.destroy();tabs.clear();if(privacy!=null)privacy.wipeAfterClose();current=null;lastSite=null;recentVisits.clear();deferredTabs.clear();initialUrls.clear();super.onDestroy();}
     void toast(String message){Toast.makeText(this,message==null?"Action unavailable.":message,Toast.LENGTH_LONG).show();}
 }

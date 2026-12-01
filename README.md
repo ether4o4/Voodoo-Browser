@@ -16,10 +16,12 @@ From 0.3.9, previews are signed with one persistent development key and install 
 each other. Moving from 0.3.8 or earlier needs a one-time uninstall of the dev app
 (older previews used throwaway keys). See [release notes](docs/RELEASE-0.3.9.md).
 
-## 0.3.11 — Android downloads
+## 0.3.12 — Android downloads and updates
 
-Page-generated files up to 20 MB can be saved with the Android file picker.
-See [release notes](docs/RELEASE-0.3.11.md).
+Page-generated files go through the Android file picker without a Voodoo size cap.
+Use **Tools → Check for Android updates** to find the current preview APK and
+install it over a preview signed with the persistent development key.
+See [release notes](docs/RELEASE-0.3.12.md).
 
 ## 0.3.10 — private mode hardening
 
@@ -172,7 +174,7 @@ API keys are encrypted with Android Keystore and used by native HTTPS networking
 
 Userscripts now use native isolated WebView execution worlds, reviewed permissions, native storage and grant-scoped networking. Internal browser pages are excluded. See [compatibility limits](docs/COMPATIBILITY.md) for the supported GM APIs and timing differences. Script Hub adds optional Greasy Fork discovery and an optional local ARM64 coding assistant; model weights are downloaded only on request.
 
-The **private signing recovery archive supplied separately** is needed to sign future release updates. Never commit it, its password, provider keys, or personal backups here. Increase `versionCode` for updates and keep `com.ether4o4.voodoo` and the signing key unchanged. Engine updates come through Android System WebView; app/tool updates come through new Voodoo APKs. There is no automatic app updater in this version. Uninstalling or clearing app data deletes the local profile.
+The **private signing recovery archive supplied separately** is needed to sign future release updates. Never commit it, its password, provider keys, or personal backups here. Increase `versionCode` for updates and keep `com.ether4o4.voodoo` and the signing key unchanged. Engine updates come through Android System WebView; app/tool updates come through new Voodoo APKs. Use **Tools → Check for Android updates** to open the rolling preview release and install a compatible APK through Android. Uninstalling or clearing app data deletes the local profile.
 
 ## Build
 
@@ -201,7 +203,7 @@ The debug variant has application ID `com.ether4o4.voodoo.dev` so CI/debug signi
 
 See [the current bridge review](docs/BRIDGE-REVIEW.md) for executed checks and remaining acceptance work. The JavaScript suite covers lyric protection, backups, writing UI startup, script URL rules, helpers, editor persistence, AI-to-draft behavior, and workspace pin validation and flows. Native checks cover script URL boundaries and HTTPS API endpoints. See [docs/TESTING.md](docs/TESTING.md).
 
-This is an **initial personal-use alpha**, not a production-audited browser. No physical-device or emulator UI run, real provider-key request, or live Suno generation has been completed in this environment. The phone's USB connection is not exposed to the build environment. Some identity providers disallow embedded-browser sign-in. Website camera/microphone permissions, geolocation, password-manager integration and external-page blob downloads are not implemented. Chrome extensions run through Voodoo's own runtime with the API limits listed in [docs/EXTENSIONS.md](docs/EXTENSIONS.md). Normal HTTPS downloads and native Workbench/script/backup exports are implemented.
+This is an **initial personal-use alpha**, not a production-audited browser. No physical-device or emulator UI run, real provider-key request, or live Suno generation has been completed in this environment. The phone's USB connection is not exposed to the build environment. Some identity providers disallow embedded-browser sign-in. Website camera/microphone permissions, geolocation and password-manager integration are not implemented. Chrome extensions run through Voodoo's own runtime with the API limits listed in [docs/EXTENSIONS.md](docs/EXTENSIONS.md). Normal HTTPS downloads and native Workbench/script/backup exports are implemented.
 
 All AI adapters are text chat adapters; “custom endpoint” supports the three implemented wire formats, not every possible proprietary API. Chat-app subscriptions are separate from provider API access/billing.
 

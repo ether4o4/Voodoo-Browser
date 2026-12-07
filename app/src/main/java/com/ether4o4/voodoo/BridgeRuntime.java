@@ -78,6 +78,8 @@ final class BridgeRuntime {
             if(!isMain||activity==null||m.getData()==null||m.getData().length()>250000)return;
             try{String origin=BridgePolicy.origin(o.toString());if(!origin.equals(BridgePolicy.origin(activity.tabUrl(v))))return;
                 JSONObject data=new JSONObject(m.getData());if(data.optString("type").equals("ready")){p.proxy=reply;p.documentId=data.getString("documentId");p.origin=origin;return;}
+                if(reply==p.proxy && p.documentId.equals(data.optString("documentId"))
+                        && activity.tabAssistant!=null && activity.tabAssistant.receive(v,data))return;
                 if(active==null||activeView!=v||reply!=p.proxy||!data.optString("id").equals(active.optString("id"))||!data.optString("documentId").equals(p.documentId)||!origins().contains(origin))return;
                 if(!data.optBoolean("ok")){finish(false,null,data.optString("error","Page action failed."),false);return;}
                 JSONObject result=data.getJSONObject("data");
@@ -96,6 +98,19 @@ final class BridgeRuntime {
             }catch(Exception e){if(activeView==v&&active!=null)finish(false,null,"Page response was invalid.",true);}
         });
         p.script=WebViewCompat.addJavaScriptOnEvent(view,activity.asset("browser-bridge/controller.js"),WebViewCompat.INJECTION_EVENT_DOCUMENT_START,Collections.singleton("*"),p.world);
+    }
+    void assistantCommand(WebView view, String origin, JSONObject command) throws Exception {
+        Page p = pages.get(view);
+        if (!visible || activity == null || activity.current != view || activity.privacy.active ||
+                p == null || p.proxy == null || !origin.equals(p.origin) ||
+                !origin.equals(BridgePolicy.origin(view.getUrl())))
+            throw new Exception("Page controls are unavailable. Wait for the website to load or update Android System WebView.");
+        if (active != null) throw new Exception("Another browser task is using the page.");
+        if (command.has("documentId") && !p.documentId.equals(command.getString("documentId")))
+            throw new Exception("The page changed. Ask again to read it.");
+        command.put("documentId",p.documentId).put("deadline",System.currentTimeMillis()+8000)
+                .put("allowedOrigins",new JSONArray().put(origin));
+        p.proxy.postMessage(command.toString());
     }
     void onNavigation(WebView v,String url){
         Page p=page(v);p.version++;p.proxy=null;p.documentId="";

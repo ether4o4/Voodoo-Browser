@@ -16,6 +16,10 @@ From 0.3.9, previews are signed with one persistent development key and install 
 each other. Moving from 0.3.8 or earlier needs a one-time uninstall of the dev app
 (older previews used throwaway keys). See [release notes](docs/RELEASE-0.3.9.md).
 
+## 0.3.13 — In-tab AI assistant
+
+Tap **AI** on a website to read the page, find controls or act with your selected provider. [Usage and limits](docs/RELEASE-0.3.13.md).
+
 ## 0.3.12 — Android downloads and updates
 
 Page-generated files go through the Android file picker without a Voodoo size cap.

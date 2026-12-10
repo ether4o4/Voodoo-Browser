@@ -58,6 +58,13 @@ public class MainActivity extends Activity {
         top.addView(copyAddressButton,new LinearLayout.LayoutParams(dp(48),dp(48)));
         goButton=button("Go",()->navigate(address.getText().toString()));
         top.addView(goButton,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        ImageButton extensionButton=new ImageButton(this);
+        extensionButton.setImageResource(R.drawable.ic_extensions);
+        extensionButton.setBackground(touchSurface());
+        extensionButton.setContentDescription("Extensions");
+        extensionButton.setTooltipText("Extensions");
+        extensionButton.setOnClickListener(v->extensions.menu());
+        top.addView(extensionButton,new LinearLayout.LayoutParams(dp(48),dp(48)));
         navigationToggle=new ImageButton(this);navigationToggle.setImageResource(R.drawable.ic_navigation_toggle);navigationToggle.setPadding(dp(12),dp(12),dp(12),dp(12));navigationToggle.setBackgroundTintList(null);navigationToggle.setOnClickListener(v->{navigationPreference.toggle(isLandscape());applyNavigationVisibility();});top.addView(navigationToggle,new LinearLayout.LayoutParams(dp(48),dp(48)));layout.addView(top);
         progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);defaultProgressTint=progress.getProgressTintList();layout.addView(progress,new LinearLayout.LayoutParams(-1,dp(2)));
         pinBar=new LinearLayout(this);pinBar.setGravity(Gravity.CENTER_VERTICAL);pinBar.setPadding(dp(5),0,dp(5),0);

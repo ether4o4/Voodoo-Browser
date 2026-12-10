@@ -55,7 +55,7 @@ final class ExtensionHost {
     static final class Ext {
         String id;File dir;JSONObject manifest,messages;List<String> hosts,apis,war;volatile boolean enabled;String source;boolean isolatedWorld;
         String contentBundle,mainBundle,pageBundle;volatile ExtensionRules rules=ExtensionRules.EMPTY;
-        JSONObject local,sync,session=new JSONObject(),state;
+        JSONObject local,sync,sessionStorage=new JSONObject(),session=new JSONObject(),state;
         WebView background,offscreen,popupView;AlertDialog popup;String popupPath;JSONObject lifecycle;
         long nextConsoleLogAt;
         String origin(){return "https://"+id+SUFFIX;}
@@ -68,7 +68,7 @@ final class ExtensionHost {
         Ext ext;WebView view;JavaScriptReplyProxy proxy;String kind,url="";int frameId;long seen=System.nanoTime();
     }
     static final class Pending {
-        JavaScriptReplyProxy proxy;String replyId,op;Set<Endpoint> waiting=new HashSet<>();JSONArray results=new JSONArray();boolean done;Endpoint single;String error;
+        JavaScriptReplyProxy proxy;String id,replyId,op;Runnable timeout;Set<Endpoint> waiting=new HashSet<>();JSONArray results=new JSONArray();boolean done;Endpoint single;String error;
     }
     static final class Port {Endpoint opener;Set<Endpoint> receivers=new HashSet<>();}
 
@@ -89,7 +89,6 @@ final class ExtensionHost {
         e.messages=ExtensionPackage.messages(e.dir,raw,Locale.getDefault());e.manifest=new JSONObject(ExtensionPackage.localize(raw.toString(),e.messages).replace("__MSG_@@extension_id__",id));
         e.hosts=ExtensionPackage.hostPermissions(e.manifest);e.apis=ExtensionPackage.apiPermissions(e.manifest);e.war=ExtensionPackage.webAccessible(e.manifest);
         e.state=a.object(prefs.getString("state."+id,"{}"));
-        e.local=readJson(new File(dataRoot,id+"/local.json"));e.sync=readJson(new File(dataRoot,id+"/sync.json"));
         exts.put(id,e);if(!closed){buildBundles(e);rebuildRules(e);}return e;
     }
     JSONObject readJson(File f){try{return f.isFile()?new JSONObject(ExtensionPackage.read(f)):new JSONObject();}catch(Exception ex){return new JSONObject();}}
@@ -361,7 +360,19 @@ final class ExtensionHost {
         if(q.done)return;
         if(q.op.equals("message")){if(q.waiting.isEmpty()){q.done=true;reply(q.proxy,q.replyId,null,null);}}
         else if(q.waiting.isEmpty()){q.done=true;if(q.results.length()==0&&q.error!=null)reply(q.proxy,q.replyId,null,q.error);else reply(q.proxy,q.replyId,q.results,null);}
-        if(q.done)pending.values().remove(q);
+        if(q.done)finishPending(q);
+    }
+    void watchPending(Pending q,long millis){
+        if(q.done)return;
+        q.timeout=()->{q.waiting.clear();settle(q);};
+        main.postDelayed(q.timeout,millis);
+    }
+    void finishPending(Pending q){
+        pending.remove(q.id);
+        if(q.timeout!=null){
+            main.removeCallbacks(q.timeout);
+            q.timeout=null;
+        }
     }
     Ext must(String id)throws Exception{Ext e=exts.get(id);if(e==null)throw new Exception("Extension removed.");return e;}
 
@@ -371,30 +382,20 @@ final class ExtensionHost {
             case "bg-ready":{if(self.kind.equals("background")&&e.lifecycle!=null){JSONObject l=e.lifecycle;e.lifecycle=null;try{self.proxy.postMessage(l.toString());}catch(Exception ignored){}}return;}
             case "bye":drop(self);return;
             case "hello":reply(proxy,rid,new JSONObject().put("tabId",a.tabs.contains(self.view)?tabId(self.view):-1).put("frameId",self.frameId),null);return;
-            case "storage-get":reply(proxy,rid,storageGet(area(e,req.getString("area")),req.opt("keys")),null);return;
-            case "storage-bytes":{JSONObject all=storageGet(area(e,req.getString("area")),req.opt("keys"));reply(proxy,rid,all.toString().getBytes(StandardCharsets.UTF_8).length,null);return;}
-            case "storage-set":case "storage-remove":case "storage-clear":{
-                String name=req.getString("area");if(name.equals("managed"))throw new Exception("Managed storage is read-only.");JSONObject store=area(e,name),changes=new JSONObject();
-                if(op.equals("storage-set")){JSONObject items=req.getJSONObject("items");for(Iterator<String> it=items.keys();it.hasNext();){String k=it.next();JSONObject c=new JSONObject();if(store.has(k))c.put("oldValue",store.get(k));c.put("newValue",items.get(k));store.put(k,items.get(k));changes.put(k,c);}}
-                else{JSONArray keys=op.equals("storage-clear")?store.names():req.getJSONArray("keys");if(keys!=null)for(int i=0;i<keys.length();i++){String k=keys.getString(i);if(store.has(k)){changes.put(k,new JSONObject().put("oldValue",store.get(k)));store.remove(k);}}}
-                long limit=name.equals("sync")?102400:(e.has("unlimitedStorage")?200L*1024*1024:10L*1024*1024);
-                String json=store.toString();if(json.length()>limit){reply(proxy,rid,null,"QUOTA_BYTES quota exceeded");return;}
-                if(!name.equals("session")){File f=new File(dataRoot,e.id+"/"+name+".json");io.execute(()->{try{f.getParentFile().mkdirs();File tmp=new File(f.getPath()+".tmp");try(OutputStream o=new FileOutputStream(tmp)){o.write(json.getBytes(StandardCharsets.UTF_8));}if(!tmp.renameTo(f))throw new IOException();}catch(Exception ex){a.runOnUiThread(()->log(e,"Storage write failed."));}});}
-                reply(proxy,rid,null,null);
-                if(changes.length()>0)event(e,null,new JSONObject().put("event","storage").put("area",name).put("changes",changes));
-                return;
-            }
+            case "storage-get":case "storage-bytes":case "storage-set":case "storage-remove":case "storage-clear":
+                io.execute(()->handleStorage(e,req,op,proxy,rid));return;
             case "send-message":{
                 List<Endpoint> to=targets(e,self,req);if(to.isEmpty()){reply(proxy,rid,null,"Could not establish connection. Receiving end does not exist.");return;}
-                Pending q=new Pending();q.proxy=proxy;q.replyId=rid;q.op="message";q.waiting.addAll(to);String mid=UUID.randomUUID().toString();pending.put(mid,q);
+                Pending q=new Pending();q.proxy=proxy;q.replyId=rid;q.op="message";q.waiting.addAll(to);String mid=UUID.randomUUID().toString();q.id=mid;pending.put(mid,q);
                 JSONObject msg=new JSONObject().put("event","message").put("mid",mid).put("message",req.opt("message")==null?JSONObject.NULL:req.get("message")).put("sender",sender(self));
-                for(Endpoint p:to)try{p.proxy.postMessage(msg.toString());}catch(Exception ex){q.waiting.remove(p);}
-                settle(q);main.postDelayed(()->{if(!q.done){q.waiting.clear();settle(q);}},300000);return;
+                String payload=msg.toString();
+                for(Endpoint p:to)try{p.proxy.postMessage(payload);}catch(Exception ex){q.waiting.remove(p);}
+                settle(q);watchPending(q,300000);return;
             }
             case "respond":{
                 Pending q=pending.get(req.getString("mid"));if(q==null||q.done||!q.waiting.contains(self))return;
                 if(req.optBoolean("none")){q.waiting.remove(self);settle(q);return;}
-                q.done=true;pending.remove(req.getString("mid"));reply(q.proxy,q.replyId,req.opt("response")==null?JSONObject.NULL:req.get("response"),null);return;
+                q.done=true;finishPending(q);reply(q.proxy,q.replyId,req.opt("response")==null?JSONObject.NULL:req.get("response"),null);return;
             }
             case "connect":{
                 String portId=req.getString("portId");if(!portId.matches("[a-z0-9]{4,40}")||ports.containsKey(portId))return;
@@ -541,8 +542,83 @@ final class ExtensionHost {
             out.put(new JSONObject().put("name",k).put("value",v).put("domain",u.getHost()).put("hostOnly",true).put("path","/").put("secure","https".equals(u.getScheme())).put("httpOnly",false).put("session",true).put("sameSite","unspecified").put("storeId","0"));}
         return out;
     }
-    JSONObject area(Ext e,String name)throws Exception{
-        switch(name){case "local":return e.local;case "sync":return e.sync;case "session":{JSONObject s=e.session.optJSONObject("_storage");if(s==null){s=new JSONObject();e.session.put("_storage",s);}return s;}case "managed":return new JSONObject();default:throw new Exception("Unknown storage area.");}
+    // Storage objects and file writes are owned by the serial IO executor.
+    private JSONObject area(Ext e,String name)throws Exception{
+        switch(name){
+            case "local":
+                if(e.local==null)e.local=readJson(new File(dataRoot,e.id+"/local.json"));
+                return e.local;
+            case "sync":
+                if(e.sync==null)e.sync=readJson(new File(dataRoot,e.id+"/sync.json"));
+                return e.sync;
+            case "session":return e.sessionStorage;
+            case "managed":return new JSONObject();
+            default:throw new Exception("Unknown storage area.");
+        }
+    }
+    private void handleStorage(Ext e,JSONObject req,String op,JavaScriptReplyProxy proxy,String rid){
+        try{
+            String name=req.getString("area");
+            JSONObject store=area(e,name);
+            if(op.equals("storage-get")||op.equals("storage-bytes")){
+                JSONObject selected=storageGet(store,req.opt("keys"));
+                Object data=op.equals("storage-get")?selected:selected.toString().getBytes(StandardCharsets.UTF_8).length;
+                postStorage(e,proxy,rid,data,null,null);
+                return;
+            }
+            if(name.equals("managed"))throw new Exception("Managed storage is read-only.");
+            JSONObject next=storageGet(store,null),changes=new JSONObject();
+            if(op.equals("storage-set")){
+                JSONObject items=req.getJSONObject("items");
+                for(Iterator<String> it=items.keys();it.hasNext();){
+                    String key=it.next();
+                    Object value=items.get(key);
+                    JSONObject change=new JSONObject().put("newValue",value);
+                    if(store.has(key))change.put("oldValue",store.get(key));
+                    next.put(key,value);
+                    changes.put(key,change);
+                }
+            }else{
+                JSONArray keys=op.equals("storage-clear")?store.names():req.getJSONArray("keys");
+                if(keys!=null)for(int i=0;i<keys.length();i++){
+                    String key=keys.getString(i);
+                    if(next.has(key))changes.put(key,new JSONObject().put("oldValue",next.remove(key)));
+                }
+            }
+            if(changes.length()==0){postStorage(e,proxy,rid,null,null,null);return;}
+            String json=next.toString();
+            long limit=name.equals("sync")?102400:(e.has("unlimitedStorage")?200L*1024*1024:10L*1024*1024);
+            if(json.length()>limit)throw new Exception("QUOTA_BYTES quota exceeded");
+            if(!name.equals("session")){
+                File file=new File(dataRoot,e.id+"/"+name+".json");
+                file.getParentFile().mkdirs();
+                File temp=new File(file.getPath()+".tmp");
+                try(OutputStream out=new FileOutputStream(temp)){out.write(json.getBytes(StandardCharsets.UTF_8));}
+                if(!temp.renameTo(file))throw new IOException("Storage write failed.");
+            }
+            switch(name){
+                case "local":e.local=next;break;
+                case "sync":e.sync=next;break;
+                case "session":e.sessionStorage=next;break;
+            }
+            String event=new JSONObject().put("event","storage").put("area",name).put("changes",changes).toString();
+            postStorage(e,proxy,rid,null,null,event);
+        }catch(Exception ex){
+            String error=ex.getMessage();
+            postStorage(e,proxy,rid,null,error==null?"Extension storage failed.":error,null);
+        }
+    }
+    private void postStorage(Ext e,JavaScriptReplyProxy proxy,String rid,Object data,String error,String event){
+        try{
+            JSONObject result=new JSONObject().put("id",rid).put("ok",error==null);
+            if(error==null)result.put("data",data==null?JSONObject.NULL:data);else result.put("error",error);
+            String response=result.toString();
+            main.post(()->{
+                if(closed||exts.get(e.id)!=e||!e.enabled)return;
+                if(rid!=null&&!rid.isEmpty())try{proxy.postMessage(response);}catch(RuntimeException ignored){}
+                if(event!=null)for(Endpoint p:new ArrayList<>(endpoints))if(p.ext==e)try{p.proxy.postMessage(event);}catch(RuntimeException ignored){}
+            });
+        }catch(JSONException ignored){}
     }
     static JSONObject storageGet(JSONObject store,Object keys)throws Exception{
         JSONObject out=new JSONObject();
@@ -571,7 +647,7 @@ final class ExtensionHost {
         }
         List<Endpoint> frames=new ArrayList<>();for(Endpoint p:endpoints)if(p.ext==e&&p.view==v&&p.kind.equals("content")&&(all||frameIds!=null&&contains(frameIds,String.valueOf(p.frameId))||frameIds==null&&p.frameId==0))frames.add(p);
         if(frames.isEmpty())throw new Exception("The page is still loading or was opened before the extension was enabled. Reload the tab and try again.");
-        Pending q=new Pending();q.proxy=self.proxy;q.replyId=rid;q.op="exec";q.waiting.addAll(frames);String eid=UUID.randomUUID().toString();pending.put(eid,q);
+        Pending q=new Pending();q.proxy=self.proxy;q.replyId=rid;q.op="exec";q.waiting.addAll(frames);String eid=UUID.randomUUID().toString();q.id=eid;pending.put(eid,q);
         JSONObject msg=new JSONObject().put("event","exec").put("eid",eid);
         if(style.length()>0)msg.put("css",style.toString()).put("remove",req.optBoolean("remove"));
         String q_eid=JSONObject.quote(eid);
@@ -585,7 +661,7 @@ final class ExtensionHost {
                 @Override public void onError(JavaScriptExecutionException error){main.post(()->{if(q.done||!q.waiting.remove(frame))return;q.error=error.getMessage();settle(q);});}
             });
         }
-        settle(q);main.postDelayed(()->{if(!q.done){q.waiting.clear();settle(q);}},30000);
+        settle(q);watchPending(q,30000);
     }
 
     /** Extension pages fetch granted hosts without CORS, like Chrome host permissions. */
@@ -809,6 +885,7 @@ final class ExtensionHost {
 
     void close(){
         closed=true;for(Ext e:exts.values()){stopBackground(e);if(e.popup!=null)e.popup.dismiss();}
-        endpoints.clear();pending.clear();ports.clear();io.shutdown();net.shutdownNow();
+        for(Pending q:new ArrayList<>(pending.values())){q.done=true;finishPending(q);}
+        endpoints.clear();ports.clear();io.shutdown();net.shutdownNow();
     }
 }

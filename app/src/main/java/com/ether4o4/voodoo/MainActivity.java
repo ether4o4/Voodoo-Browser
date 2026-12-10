@@ -106,7 +106,7 @@ public class MainActivity extends Activity {
                 }
                 if(webUrl(u)){if(u.startsWith("http://")){view.loadUrl(normalize(u));return true;}return false;}if(r.hasGesture()&&("mailto".equals(r.getUrl().getScheme())||"tel".equals(r.getUrl().getScheme()))){new AlertDialog.Builder(MainActivity.this).setTitle(label("Open another app?",GOLD)).setMessage(u).setNegativeButton("Cancel",null).setPositiveButton("Open",(d,w)->{try{startActivity(new Intent(Intent.ACTION_VIEW,r.getUrl()));}catch(Exception e){toast("No app can open this link.");}}).show();}return true;}
             @Override public void onPageStarted(WebView view,String u,android.graphics.Bitmap icon){if(!alive||!tabs.contains(view))return;tabAssistant.navigation(view,u);cancelBlobRead(view);voice.leaving(view);scripts.navigating(view);extensions.tabUpdated(view,u,"loading");bridge(MainActivity.this).onNavigation(view,u);ai.cancelPrefix(System.identityHashCode(view)+":");RecentSites.Visit visit=recentVisits.get(view);if(visit!=null)visit.start();initialUrls.put(view,u);if(view==current){showAddress(u);progress.setVisibility(View.VISIBLE);discovery.attach(view);}if(!local(u))lastSite=view;}
-            @Override public void onPageFinished(WebView view,String u){if(!alive||!tabs.contains(view))return;scripts.finished(view);extensions.tabUpdated(view,u,"complete");RecentSites.Visit visit=recentVisits.get(view);if(visit!=null&&visit.finish(u,view.getUrl())&&view==current)recordRecentSite(view);initialUrls.put(view,u);if(view==current){showAddress(u);progress.setVisibility(View.GONE);discovery.attach(view);}homeActive(view,view==current);saveTabs();bridge(MainActivity.this).pageFinished(view,u);tabAssistant.finished(view,u);}
+            @Override public void onPageFinished(WebView view,String u){if(!alive||!tabs.contains(view))return;scripts.finished(view);extensions.tabUpdated(view,u,"complete");RecentSites.Visit visit=recentVisits.get(view);if(visit!=null&&visit.finish(u,view.getUrl())){if(!privacy.active)BrowsingHistory.record(prefs,u,view.getTitle());if(view==current)recordRecentSite(view);}initialUrls.put(view,u);if(view==current){showAddress(u);progress.setVisibility(View.GONE);discovery.attach(view);}homeActive(view,view==current);saveTabs();bridge(MainActivity.this).pageFinished(view,u);tabAssistant.finished(view,u);}
             @Override public void onReceivedSslError(WebView view,android.webkit.SslErrorHandler handler,android.net.http.SslError error){RecentSites.Visit visit=recentVisits.get(view);if(visit!=null)visit.sslFailure(error.getUrl(),view.getUrl(),initialUrls.get(view));handler.cancel();if(Objects.equals(error.getUrl(),view.getUrl())||Objects.equals(error.getUrl(),initialUrls.get(view)))bridge(MainActivity.this).pageFailed(view,error.getUrl());toast("The site's secure connection could not be verified.");}
             @Override public void onReceivedError(WebView view,WebResourceRequest r,WebResourceError e){if(r.isForMainFrame()){bridge(MainActivity.this).pageFailed(view,r.getUrl().toString());RecentSites.Visit visit=recentVisits.get(view);if(visit!=null)visit.fail();if(view==current){progress.setVisibility(View.GONE);toast("Page failed to load: "+e.getDescription());}}}
             @Override public void onReceivedHttpError(WebView view,WebResourceRequest r,WebResourceResponse response){if(r.isForMainFrame()){bridge(MainActivity.this).pageFailed(view,r.getUrl().toString());RecentSites.Visit visit=recentVisits.get(view);if(visit!=null)visit.fail();}}
@@ -184,6 +184,10 @@ public class MainActivity extends Activity {
         case "speech-listen":voice.listen(source,reply,id);return;
         case "speech-speak":voice.speak(source,reply,id,req.getString("text"));return;
         case "speech-stop":voice.stop();reply(reply,id,true,null);break;
+        case "show-browsing-history":
+            if(privacy.active)throw new Exception("Leave private mode to view browsing history.");
+            if(source==current&&STUDIO.equals(tabUrl(source).split("#",2)[0]))showBrowsingHistory();
+            reply(reply,id,true,null);break;
         case "recent-sites":reply(reply,id,recentSites.latest(),null);break;
         case "pins":reply(reply,id,pinState(),null);break;
         case "pin-site":{JSONObject pin=savePin(req.getString("url"),req.optString("title"),req.optString("group"),null);reply(reply,id,pin,null);break;}
@@ -272,6 +276,30 @@ public class MainActivity extends Activity {
         LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);Map<String,EditText> fields=new LinkedHashMap<>();
         for(String group:PinStore.GROUPS){if(group.equals("favorites"))continue;EditText field=new EditText(this);field.setSingleLine(true);field.setText(pins.name(group));field.setHint(group);field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(20)});fields.put(group,field);box.addView(field);}
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Rename pin groups").setView(box).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();dialog.setOnShowListener(ignored->dialog.getButton(-1).setOnClickListener(v->{try{JSONObject input=new JSONObject();for(Map.Entry<String,EditText> e:fields.entrySet())input.put(e.getKey(),e.getValue().getText().toString());JSONObject options=object(prefs.getString("options","{}"));options.put("workspaceNames",PinStore.workspaceNames(input));if(!prefs.edit().putString("options",options.toString()).commit())throw new Exception("Names could not be saved.");refreshPinBar();notifyHome(null);dialog.dismiss();}catch(Exception e){toast(e.getMessage());}}));dialog.show();
+    }
+    void showBrowsingHistory(){
+        JSONArray entries=BrowsingHistory.read(prefs);
+        AlertDialog.Builder dialog=new AlertDialog.Builder(this)
+            .setTitle(label("Browsing history",CYAN))
+            .setNegativeButton("Close",null);
+        if(entries.length()==0){
+            dialog.setMessage("No browsing history yet.").show();
+            return;
+        }
+        CharSequence[] labels=new CharSequence[entries.length()];
+        for(int i=0;i<labels.length;i++){
+            JSONObject entry=entries.optJSONObject(i);
+            labels[i]=entry.optString("title")+"\n"+entry.optString("url");
+        }
+        dialog.setItems(labels,(d,i)->{
+            String url=entries.optJSONObject(i).optString("url");
+            if(!privacy.active&&BrowsingHistory.allows(url)&&current!=null)current.loadUrl(url);
+        }).setNeutralButton("Clear history",(d,w)->new AlertDialog.Builder(this)
+            .setTitle("Clear browsing history?")
+            .setMessage("Remove the visited pages in this list from this device.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Clear",(confirm,button)->BrowsingHistory.clear(prefs))
+            .show()).show();
     }
     void toolsMenu(){CharSequence[] items={label("AI chat",SEAFOAM),label("Workbench",PINK),label("Page tools",CYAN),label("Bookmarks & notes",SEAFOAM),"Downloads","Settings",label("ChatGPT Browser Bridge",GOLD),"Writing archive",label("Device link",CYAN),"Send tab to PC",label("Extensions",GOLD),label(privacy.active?"Leave private mode":"Private mode",PINK),"Check for Android updates"};new AlertDialog.Builder(this).setTitle(label("Tools",PINK)).setItems(items,(d,n)->{switch(n){
         case 0:runTool(0);break;case 1:runTool(1);break;
@@ -463,7 +491,7 @@ public class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);if(webUrl(intent.getDataString()))newTab(normalize(intent.getDataString()));}
     @Override protected void onStart(){super.onStart();bridge(this).foreground(true);}
     @Override protected void onStop(){if(tabAssistant!=null)tabAssistant.background();if(voice!=null)voice.stop();bridge(this).foreground(false);super.onStop();}
-    @Override protected void onPause(){super.onPause();for(WebView v:tabs){homeActive(v,false);}CookieManager.getInstance().flush();saveTabs();if(current!=null&&!isInMultiWindowMode())current.onPause();}
+    @Override protected void onPause(){super.onPause();for(WebView v:tabs){homeActive(v,false);}CookieManager.getInstance().flush();saveTabs();if(current!=null&&!isInMultiWindowMode()&&(privacy.active||!setting("keepTabRunning",false)))current.onPause();}
     @Override protected void onResume(){super.onResume();if(current!=null){current.onResume();homeActive(current,true);}if(discovery!=null)discovery.checkUpdates();}
     @Override public void onBackPressed(){if(fullScreen!=null)hideFullscreen();else if(tabAssistant!=null&&tabAssistant.hide())return;else if(current!=null&&current.canGoBack())current.goBack();else if(current!=null&&local(current.getUrl())&&site()!=null)showTab(site());else super.onBackPressed();}
     @Override public void onTrimMemory(int level){super.onTrimMemory(level);if(level>=ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW&&localAi!=null){localAi.unload();localAi.pause();}}

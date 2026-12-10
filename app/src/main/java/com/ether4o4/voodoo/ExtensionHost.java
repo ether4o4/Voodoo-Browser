@@ -56,7 +56,7 @@ final class ExtensionHost {
         String id;File dir;JSONObject manifest,messages;List<String> hosts,apis,war;volatile boolean enabled;String source;boolean isolatedWorld;
         String contentBundle,mainBundle,pageBundle;volatile ExtensionRules rules=ExtensionRules.EMPTY;
         JSONObject local,sync,session=new JSONObject(),state;
-        WebView background,offscreen;AlertDialog popup;JSONObject lifecycle;
+        WebView background,offscreen,popupView;AlertDialog popup;JSONObject lifecycle;
         String origin(){return "https://"+id+SUFFIX;}
         String base(){return origin()+"/";}
         String name(){return manifest.optString("name",id);}
@@ -89,7 +89,7 @@ final class ExtensionHost {
         e.hosts=ExtensionPackage.hostPermissions(e.manifest);e.apis=ExtensionPackage.apiPermissions(e.manifest);e.war=ExtensionPackage.webAccessible(e.manifest);
         e.state=a.object(prefs.getString("state."+id,"{}"));
         e.local=readJson(new File(dataRoot,id+"/local.json"));e.sync=readJson(new File(dataRoot,id+"/sync.json"));
-        exts.put(id,e);buildBundles(e);rebuildRules(e);return e;
+        exts.put(id,e);if(!closed){buildBundles(e);rebuildRules(e);}return e;
     }
     JSONObject readJson(File f){try{return f.isFile()?new JSONObject(ExtensionPackage.read(f)):new JSONObject();}catch(Exception ex){return new JSONObject();}}
     void publish(){snapshot=Collections.unmodifiableMap(new LinkedHashMap<>(exts));}
@@ -174,9 +174,16 @@ final class ExtensionHost {
         try{e.lifecycle=reason.equals("startup")?new JSONObject().put("event","startup"):new JSONObject().put("event","installed").put("details",new JSONObject().put("reason",reason).put("previousVersion",previousVersion==null?JSONObject.NULL:previousVersion));}catch(Exception ignored){}
     }
     void stopBackground(Ext e){
-        for(WebView v:new WebView[]{e.background,e.offscreen})if(v!=null){forget(v);try{((ViewGroup)v.getParent()).removeView(v);}catch(Exception ignored){}v.destroy();}
+        if(e.background!=null)destroyPage(e.background);
+        if(e.offscreen!=null)destroyPage(e.offscreen);
         e.background=null;e.offscreen=null;
     }
+    void destroyPage(WebView view){
+        forget(view);
+        if(view.getParent() instanceof ViewGroup)((ViewGroup)view.getParent()).removeView(view);
+        view.destroy();
+    }
+    boolean canShowUi(){return !closed&&a.alive&&!a.isFinishing()&&!a.isDestroyed();}
     String generatedBackground(Ext e){
         JSONObject bg=e.manifest.optJSONObject("background");StringBuilder html=new StringBuilder("<!doctype html><html><head><meta charset=\"utf-8\"><title>").append(android.text.Html.escapeHtml(e.name())).append("</title></head><body>");
         if(bg!=null){
@@ -200,7 +207,23 @@ final class ExtensionHost {
                 if(!"background".equals(context)&&a.webUrl(u)&&r.hasGesture()){a.newTab(u);if(e.popup!=null)e.popup.dismiss();}
                 return true;
             }
-            @Override public boolean onRenderProcessGone(WebView view,RenderProcessGoneDetail d){forget(view);if(view==e.background){e.background=null;try{((ViewGroup)view.getParent()).removeView(view);}catch(Exception ignored){}view.destroy();main.postDelayed(()->{if(!closed&&e.enabled&&e.background==null)startBackground(e,"startup",null);},3000);}return true;}
+            @Override public boolean onRenderProcessGone(WebView view,RenderProcessGoneDetail detail){
+                if(view==e.background){
+                    e.background=null;
+                    destroyPage(view);
+                    log(e,"The extension background page stopped.");
+                    if(!detail.didCrash())main.postDelayed(()->{
+                        if(canShowUi()&&exts.get(e.id)==e&&e.enabled&&e.background==null)startBackground(e,"startup",null);
+                    },3000);
+                }else if(view==e.offscreen){
+                    e.offscreen=null;
+                    destroyPage(view);
+                    log(e,"The extension offscreen page stopped.");
+                }else if(view==e.popupView&&e.popup!=null){
+                    e.popup.dismiss();
+                }
+                return true;
+            }
         });
         v.setWebChromeClient(new WebChromeClient(){
             @Override public void onPermissionRequest(PermissionRequest request){request.deny();}
@@ -625,7 +648,7 @@ final class ExtensionHost {
         WebView v=page(e,"page");v.setBackgroundColor(0xFFFFFFFF);v.loadUrl(e.base()+path);
         FrameLayout box=new FrameLayout(a);box.addView(v,new FrameLayout.LayoutParams(-1,a.dp(560)));
         AlertDialog d=new AlertDialog.Builder(a).setTitle(a.label(e.name(),MainActivity.SEAFOAM)).setView(box).setNegativeButton("Close",null).create();
-        d.setOnDismissListener(x->{forget(v);v.destroy();if(e.popup==d)e.popup=null;});e.popup=d;d.show();
+        d.setOnDismissListener(x->{destroyPage(v);if(e.popup==d){e.popup=null;e.popupView=null;}});e.popup=d;e.popupView=v;d.show();
     }
     String badge(Ext e){JSONObject s=e.state.optJSONObject("action");String b=s==null?"":s.optString("badgeText","");return b.isEmpty()?"":" ["+b+"]";}
     void menu(){
@@ -683,10 +706,11 @@ final class ExtensionHost {
     void download(String id){
         a.toast("Downloading extension…");
         net.execute(()->{try{
-            byte[] data=httpBytes(STORE_CRX+id+"%26installsource%3Dondemand%26uc",120_000_000);
+            int limit=(int)Math.min(120_000_000L,Runtime.getRuntime().maxMemory()/8);
+            byte[] data=httpBytes(STORE_CRX+id+"%26installsource%3Dondemand%26uc",limit);
             ExtensionPackage.Archive archive=ExtensionPackage.open(data);
             if(!archive.signed||!id.equals(archive.id))throw new SecurityException("The downloaded package is not signed for extension "+id+".");
-            a.runOnUiThread(()->review(archive,"store"));
+            a.runOnUiThread(()->{if(canShowUi())review(archive,"store");});
         }catch(Exception ex){String m=ex.getMessage();a.runOnUiThread(()->a.toast("Extension download failed: "+m));}});
     }
     static byte[] httpBytes(String address,int max)throws Exception{
@@ -696,7 +720,8 @@ final class ExtensionHost {
                 if(code>=300&&code<400){String next=new java.net.URI(address).resolve(c.getHeaderField("Location")).toString();if(!next.startsWith("https://"))throw new IOException("Insecure redirect.");address=next;continue;}
                 if(code==204||code==404)throw new IOException("The Web Store did not return this extension (it may be unavailable or Chrome-only).");
                 if(code!=200)throw new IOException("HTTP "+code);
-                try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[16384];int n;while((n=in.read(b))>0){if(out.size()+n>max)throw new IOException("Extension is too large.");out.write(b,0,n);}return out.toByteArray();}
+                if(c.getContentLengthLong()>max)throw new IOException("Extension is too large for this device.");
+                try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[16384];int n;while((n=in.read(b))>0){if(out.size()+n>max)throw new IOException("Extension is too large for this device.");out.write(b,0,n);}return out.toByteArray();}
             }finally{c.disconnect();}
         }
         throw new IOException("Too many redirects.");
@@ -709,7 +734,7 @@ final class ExtensionHost {
         if(uri==null)return;
         net.execute(()->{try(InputStream in=a.getContentResolver().openInputStream(uri);ByteArrayOutputStream out=new ByteArrayOutputStream()){
             if(in==null)throw new IOException("Cannot read the file.");byte[] b=new byte[16384];int n;while((n=in.read(b))>0){if(out.size()+n>120_000_000)throw new IOException("Extension is too large.");out.write(b,0,n);}
-            ExtensionPackage.Archive archive=ExtensionPackage.open(out.toByteArray());a.runOnUiThread(()->review(archive,archive.signed?"crx":"zip"));
+            ExtensionPackage.Archive archive=ExtensionPackage.open(out.toByteArray());a.runOnUiThread(()->{if(canShowUi())review(archive,archive.signed?"crx":"zip");});
         }catch(Exception ex){String m=ex.getMessage();a.runOnUiThread(()->a.toast("Extension could not be opened: "+m));}});
     }
     /** Unpack to staging, show the manifest's permissions, install only after approval. */
@@ -720,6 +745,7 @@ final class ExtensionHost {
             JSONObject raw=ExtensionPackage.manifest(ExtensionPackage.read(new File(root,"manifest.json")));JSONObject messages=ExtensionPackage.messages(root,raw,Locale.getDefault());JSONObject m=new JSONObject(ExtensionPackage.localize(raw.toString(),messages));
             String id=archive.id!=null?archive.id:ExtensionPackage.unpackedId(raw);
             a.runOnUiThread(()->{
+                if(!canShowUi()){if(!closed)io.execute(()->delete(staging));return;}
                 Ext old=exts.get(id);List<String> apis=ExtensionPackage.apiPermissions(m),hosts=ExtensionPackage.hostPermissions(m);
                 StringBuilder s=new StringBuilder();s.append(m.optString("name")).append(" ").append(m.optString("version")).append(old!=null?" (update from "+old.manifest.optString("version")+")":"").append("\n\n");
                 s.append(source.equals("zip")?"⚠ Unsigned ZIP: its origin cannot be verified.\n\n":"Signature verified.\n\n");
@@ -740,7 +766,8 @@ final class ExtensionHost {
             delete(trash);delete(staging);
             a.runOnUiThread(()->{try{
                 Ext e=load(id,new JSONObject().put("enabled",true).put("source",source.equals("store")||old!=null&&old.source.equals("store")&&!source.equals("zip")?"store":source));
-                saveIndex();publish();reinstallAll();startBackground(e,previous==null?"install":"update",previous);
+                saveIndex();publish();if(!canShowUi())return;
+                reinstallAll();startBackground(e,previous==null?"install":"update",previous);
                 a.toast(e.name()+(previous==null?" added. Reload open pages to use it.":" updated."));
             }catch(Exception ex){a.toast("Extension could not load: "+ex.getMessage());}});
         }catch(Exception ex){delete(staging);String m=ex.getMessage();a.runOnUiThread(()->a.toast("Extension could not be installed: "+m));}});

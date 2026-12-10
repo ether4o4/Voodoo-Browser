@@ -56,7 +56,8 @@ final class ExtensionHost {
         String id;File dir;JSONObject manifest,messages;List<String> hosts,apis,war;volatile boolean enabled;String source;boolean isolatedWorld;
         String contentBundle,mainBundle,pageBundle;volatile ExtensionRules rules=ExtensionRules.EMPTY;
         JSONObject local,sync,session=new JSONObject(),state;
-        WebView background,offscreen,popupView;AlertDialog popup;JSONObject lifecycle;
+        WebView background,offscreen,popupView;AlertDialog popup;String popupPath;JSONObject lifecycle;
+        long nextConsoleLogAt;
         String origin(){return "https://"+id+SUFFIX;}
         String base(){return origin()+"/";}
         String name(){return manifest.optString("name",id);}
@@ -123,7 +124,7 @@ final class ExtensionHost {
         try{
             StringBuilder iso=new StringBuilder("(function(){\n").append(api).append("\nVoodooExtension(").append(config(e,"content")).append(",[");
             StringBuilder page=new StringBuilder();
-            JSONArray entries=scriptEntries(e);
+            JSONArray entries=e.state.optBoolean("pauseAutomaticScripts")?new JSONArray():scriptEntries(e);
             for(int i=0;i<entries.length();i++){
                 JSONObject s=entries.getJSONObject(i);
                 String head="{matches:"+regexes(s.optJSONArray("matches"),false)+",excludeMatches:"+regexes(s.optJSONArray("exclude_matches"),false)+",includeGlobs:"+regexes(s.optJSONArray("include_globs"),true)+",excludeGlobs:"+regexes(s.optJSONArray("exclude_globs"),true)+",allFrames:"+s.optBoolean("all_frames")+",runAt:"+JSONObject.quote(s.optString("run_at","document_idle"));
@@ -228,11 +229,20 @@ final class ExtensionHost {
         v.setWebChromeClient(new WebChromeClient(){
             @Override public void onPermissionRequest(PermissionRequest request){request.deny();}
             @Override public void onGeolocationPermissionsShowPrompt(String origin,GeolocationPermissions.Callback cb){cb.invoke(origin,false,false);}
-            @Override public boolean onConsoleMessage(ConsoleMessage m){if(m.messageLevel()==ConsoleMessage.MessageLevel.ERROR)log(e,m.message()+" ("+m.sourceId()+":"+m.lineNumber()+")");return false;}
+            @Override public boolean onConsoleMessage(ConsoleMessage m){
+                if(m.messageLevel()!=ConsoleMessage.MessageLevel.ERROR)return false;
+                long now=android.os.SystemClock.uptimeMillis();
+                if(now>=e.nextConsoleLogAt){
+                    // A failing page can send errors every frame. Keep diagnostic writes off that path.
+                    e.nextConsoleLogAt=now+1000;
+                    log(e,m.message()+" ("+m.sourceId()+":"+m.lineNumber()+")");
+                }
+                return true;
+            }
         });
         return v;
     }
-    void log(Ext e,String text){try{JSONArray old=e.state.optJSONArray("errors");JSONArray next=new JSONArray().put(text.substring(0,Math.min(500,text.length())));if(old!=null)for(int i=0;i<Math.min(19,old.length());i++)next.put(old.get(i));e.state.put("errors",next);saveState(e);}catch(Exception ignored){}}
+    void log(Ext e,String text){try{JSONArray old=e.state.optJSONArray("errors");String message=text.substring(0,Math.min(500,text.length()));if(old!=null&&message.equals(old.optString(0)))return;JSONArray next=new JSONArray().put(message);if(old!=null)for(int i=0;i<Math.min(19,old.length());i++)next.put(old.get(i));e.state.put("errors",next);saveState(e);}catch(Exception ignored){}}
 
     int tabId(WebView v){Integer id=tabIds.get(v);if(id==null){id=nextTabId++;tabIds.put(v,id);}return id;}
     WebView tab(int id){for(WebView v:a.tabs)if(tabIds.get(v)!=null&&tabIds.get(v)==id)return v;return null;}
@@ -614,15 +624,15 @@ final class ExtensionHost {
                 if(!fromSelf&&!ExtensionPackage.webAccessible(e.war,path))return empty(404,"Not Found");
             }
             try{
-                byte[] body;String mime;
-                if(path.equals("/_generated_background_page.html")){body=generatedBackground(e).getBytes(StandardCharsets.UTF_8);mime="text/html";}
+                InputStream body;String mime;
+                if(path.equals("/_generated_background_page.html")){body=new ByteArrayInputStream(generatedBackground(e).getBytes(StandardCharsets.UTF_8));mime="text/html";}
                 else{
                     String decoded=Uri.decode(path).replaceFirst("^/+","");File f=new File(e.dir,decoded);
                     if(!f.getCanonicalPath().startsWith(e.dir.getCanonicalPath()+File.separator)||!f.isFile()||decoded.startsWith("_metadata/"))return empty(404,"Not Found");
-                    body=java.nio.file.Files.readAllBytes(f.toPath());mime=ExtensionPackage.mime(decoded);
+                    mime=ExtensionPackage.mime(decoded);body=new BufferedInputStream(new FileInputStream(f));
                 }
                 Map<String,String> headers=new HashMap<>();headers.put("Access-Control-Allow-Origin","*");headers.put("Cache-Control","no-cache");headers.put("X-Content-Type-Options","nosniff");
-                return new WebResourceResponse(mime,mime.startsWith("text/")||mime.endsWith("javascript")||mime.endsWith("json")?"UTF-8":null,200,"OK",headers,new ByteArrayInputStream(body));
+                return new WebResourceResponse(mime,mime.startsWith("text/")||mime.endsWith("javascript")||mime.endsWith("json")?"UTF-8":null,200,"OK",headers,body);
             }catch(Exception ex){return empty(404,"Not Found");}
         }
         if(!tab)return null;
@@ -644,14 +654,24 @@ final class ExtensionHost {
     void openOrFocus(String url){for(WebView v:a.tabs)if(url.equals(a.tabUrl(v))){a.showTab(v);return;}WebView v=a.newTab(url);if(v==null)a.toast("Close a tab first (8-tab limit).");}
     void showPopup(Ext e,String path){
         if(path==null){a.toast(e.name()+" has no popup.");return;}
+        if(!canShowUi()||!e.enabled||privateMode())return;
+        if(e.popup!=null&&e.popup.isShowing()&&path.equals(e.popupPath))return;
         if(e.popup!=null)e.popup.dismiss();
-        WebView v=page(e,"page");v.setBackgroundColor(0xFFFFFFFF);v.loadUrl(e.base()+path);
+        WebView v=page(e,"page");
+        v.setBackgroundColor(0xFFFFFFFF);
         FrameLayout box=new FrameLayout(a);box.addView(v,new FrameLayout.LayoutParams(-1,a.dp(560)));
         AlertDialog d=new AlertDialog.Builder(a).setTitle(a.label(e.name(),MainActivity.SEAFOAM)).setView(box).setNegativeButton("Close",null).create();
-        d.setOnDismissListener(x->{destroyPage(v);if(e.popup==d){e.popup=null;e.popupView=null;}});e.popup=d;e.popupView=v;d.show();
+        d.setOnDismissListener(x->{
+            destroyPage(v);
+            if(e.popup==d){e.popup=null;e.popupView=null;e.popupPath=null;}
+        });
+        e.popup=d;e.popupView=v;e.popupPath=path;
+        d.show();
+        v.loadUrl(e.base()+path);
     }
     String badge(Ext e){JSONObject s=e.state.optJSONObject("action");String b=s==null?"":s.optString("badgeText","");return b.isEmpty()?"":" ["+b+"]";}
     void menu(){
+        if(privateMode()){a.toast("Leave private mode to use extensions.");return;}
         if(!supported()){a.toast("Update Android System WebView to use Chrome extensions.");return;}
         List<Ext> list=new ArrayList<>(exts.values());CharSequence[] items=new CharSequence[list.size()+2];
         for(int i=0;i<list.size();i++){Ext e=list.get(i);items[i]=a.label((e.enabled?"● ":"○ ")+e.name()+" "+e.manifest.optString("version")+badge(e),e.enabled?MainActivity.SEAFOAM:MainActivity.MUTED);}
@@ -668,6 +688,11 @@ final class ExtensionHost {
             JSONArray menus=e.state.optJSONArray("menus");if(menus!=null)for(int i=0;i<menus.length();i++){JSONObject m=menus.optJSONObject(i);if(m==null||"separator".equals(m.optString("type"))||m.optBoolean("visible",true)==false||m.optString("title").isEmpty())continue;
                 String title=m.optString("title").replace("%s","").replace("&&","&");labels.add("Menu: "+title);actions.add(()->{try{WebView v=a.current;JSONObject info=new JSONObject().put("menuItemId",m.opt("id")).put("editable",false).put("pageUrl",v==null?"":a.tabUrl(v));if(m.has("parentId"))info.put("parentMenuItemId",m.get("parentId"));event(e,null,new JSONObject().put("event","menu-clicked").put("info",info).put("tab",v==null?JSONObject.NULL:tabJson(v,e)));}catch(Exception ignored){}});}
             JSONObject commands=e.manifest.optJSONObject("commands");if(commands!=null)for(Iterator<String> it=commands.keys();it.hasNext();){String name=it.next();if(name.startsWith("_execute"))continue;String desc=commands.optJSONObject(name)==null?name:commands.optJSONObject(name).optString("description",name);labels.add("Command: "+desc);actions.add(()->{try{event(e,null,new JSONObject().put("event","command").put("command",name).put("tab",a.current==null?JSONObject.NULL:tabJson(a.current,e)));}catch(Exception ignored){}});}
+            boolean paused=e.state.optBoolean("pauseAutomaticScripts");
+            if(paused||scriptEntries(e).length()>0){
+                labels.add(paused?"Resume automatic page scripts":"Pause automatic page scripts");
+                actions.add(()->setAutomaticScriptsPaused(e,!paused));
+            }
             String opts=optionsPage(e);if(opts!=null){labels.add("Options");actions.add(()->openOrFocus(e.base()+opts));}
         }
         labels.add(e.enabled?"Disable":"Enable");actions.add(()->setEnabled(e,!e.enabled));
@@ -682,6 +707,15 @@ final class ExtensionHost {
         ExtensionRules r=e.rules;if(r.count>0||r.unsupported>0)s.append("\n\nNetwork rules active: ").append(r.count).append(r.unsupported>0?" ("+r.unsupported+" redirect/header rules are not supported on Android)":"");
         JSONArray errors=e.state.optJSONArray("errors");if(errors!=null&&errors.length()>0){s.append("\n\nRecent errors:");for(int i=0;i<Math.min(5,errors.length());i++)s.append("\n• ").append(errors.optString(i));}
         new AlertDialog.Builder(a).setTitle(a.label(e.name(),MainActivity.SEAFOAM)).setMessage(s.toString()).setPositiveButton("Back",(d,w)->extensionMenu(e)).show();
+    }
+    void setAutomaticScriptsPaused(Ext e,boolean paused){
+        try{
+            e.state.put("pauseAutomaticScripts",paused);
+            saveState(e);
+            buildBundles(e);
+            reinstallAll();
+            a.toast(paused?"Automatic page scripts paused. Reload open pages to apply.":"Automatic page scripts resumed. Reload open pages to apply.");
+        }catch(JSONException ex){a.toast("Could not save the extension setting.");}
     }
     void setEnabled(Ext e,boolean on){
         e.enabled=on;saveIndex();publish();
@@ -768,7 +802,7 @@ final class ExtensionHost {
                 Ext e=load(id,new JSONObject().put("enabled",true).put("source",source.equals("store")||old!=null&&old.source.equals("store")&&!source.equals("zip")?"store":source));
                 saveIndex();publish();if(!canShowUi())return;
                 reinstallAll();startBackground(e,previous==null?"install":"update",previous);
-                a.toast(e.name()+(previous==null?" added. Reload open pages to use it.":" updated."));
+                a.toast(e.name()+(previous==null?" added. Open Extensions in the toolbar to use it.":" updated."));
             }catch(Exception ex){a.toast("Extension could not load: "+ex.getMessage());}});
         }catch(Exception ex){delete(staging);String m=ex.getMessage();a.runOnUiThread(()->a.toast("Extension could not be installed: "+m));}});
     }

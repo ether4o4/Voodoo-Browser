@@ -124,3 +124,12 @@ input,textarea,select{border-radius:10px}
 /* A static halo adds depth without extra animation or WebGL work. */
 .globe-box{background:radial-gradient(ellipse at 50% 48%,#62e8c114 0%,#ff77b70c 42%,transparent 69%)}
 .globe-orbit text{fill:#e8b4d1;letter-spacing:3.5px}
+
+.home .home-art.custom-art{width:min(100%,520px);max-width:none;margin-inline:auto}
+.home .home-art.custom-art img{display:block;width:100%;height:auto;max-height:min(44vh,340px);object-fit:contain}
+.home .search-box{border-color:var(--search-outline,#655b6a)}
+.home .search-box:focus-within{border-color:var(--search-outline,var(--brand-pink))}
+:root{scrollbar-color:var(--custom-scrollbar,auto)}
+.appearance-colors{display:grid;grid-template-columns:1fr auto;gap:8px 16px;align-items:center}
+.appearance-colors label{margin:0;font-size:14px}
+.appearance-colors input[type="color"]{width:54px;height:44px;padding:6px;cursor:pointer}

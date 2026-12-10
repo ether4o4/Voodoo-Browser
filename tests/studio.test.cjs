@@ -185,3 +185,22 @@ test('Settings opens browsing history and saves the active-tab background prefer
   assert.equal(f.data.options.keepTabRunning,true);
  }finally{f.dom.window.close();}
 });
+
+test('Customize saves colors and resets them without changing the homepage image',async()=>{
+ const f=await fixture({},'#settings');
+ try{
+  f.data.options={homeImage:'data:image/png;base64,example'};
+  f.$('addressAccent').value='#004488';
+  f.$('interfaceAccent').value='#11aabb';
+  f.$('scrollbarColor').value='#aa8833';
+  f.$('appearance-form').dispatchEvent(new f.w.Event('submit',{cancelable:true}));
+  await tick();
+  assert.equal(f.data.options.addressAccent,'#004488');
+  assert.equal(f.w.document.documentElement.style.getPropertyValue('--brand-pink'),'#11aabb');
+  assert.equal(f.w.document.documentElement.style.getPropertyValue('--custom-scrollbar'),'#aa8833 transparent');
+  f.$('reset-colors').click();
+  await tick();
+  assert.deepEqual(f.data.options,{homeImage:'data:image/png;base64,example'});
+  assert.equal(f.w.document.documentElement.style.getPropertyValue('--brand-pink'),'');
+ }finally{f.dom.window.close();}
+});

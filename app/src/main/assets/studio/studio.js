@@ -60,6 +60,28 @@
   const switches=[['scripts','Userscripts','Run enabled scripts on their matching sites.',true],['scriptUpdateChecks','Script update checks','On app resume, check configured sources at most once daily. Never install updates automatically.',false],['keepTabRunning','Keep active tab running','Allow the active tab to continue when the screen locks. Android or the website may still suspend it.',false],['keepAwake','Keep screen awake','Keep this app visible during a foreground batch.',false],['thirdPartyCookies','Third-party cookies','Allow embedded sign-in flows and site integrations.',true]];
   function renderOptions(){$('switches').replaceChildren();for(const [key,title,description,fallback] of switches){const row=document.createElement('div');row.className='setting';const text=document.createElement('div'),label=document.createElement('label'),p=document.createElement('p'),input=document.createElement('input');input.type='checkbox';input.id='opt-'+key;input.checked=options[key]??fallback;label.htmlFor=input.id;label.textContent=title;p.textContent=description;text.append(label,p);row.append(text,input);input.onchange=async()=>{const old=options[key];options[key]=input.checked;try{await saveOptions();}catch(e){options[key]=old;input.checked=old??fallback;fail(e);}};$('switches').append(row);}}
   async function saveOptions(){const latest=await Host.call('get-store',{key:'options'});if(latest?.workspaceNames)options.workspaceNames=latest.workspaceNames;await Host.call('put-store',{key:'options',value:options});}
+  const colorDefaults={addressAccent:'#4b4954',interfaceAccent:'#ff77b7',scrollbarColor:'#77727e'};
+  const validColor=value=>typeof value==='string'&&/^#[0-9a-f]{6}$/i.test(value);
+  function renderColors(){
+    for(const [key,fallback] of Object.entries(colorDefaults))$(key).value=validColor(options[key])?options[key]:fallback;
+    const style=document.documentElement.style;
+    for(const [key,property] of [['interfaceAccent','--brand-pink'],['scrollbarColor','--custom-scrollbar']]){
+      if(validColor(options[key]))style.setProperty(property,key==='scrollbarColor'?options[key]+' transparent':options[key]);else style.removeProperty(property);
+    }
+  }
+  async function saveColors(reset){
+    const form=$('appearance-form'),buttons=form.querySelectorAll('button');
+    buttons.forEach(button=>button.disabled=true);
+    try{
+      const latest=await Host.call('get-store',{key:'options'})||{};
+      for(const [key,fallback] of Object.entries(colorDefaults)){
+        const value=$(key).value;
+        if(reset||value===fallback)delete latest[key];else latest[key]=value;
+      }
+      await Host.call('put-store',{key:'options',value:latest});
+      options=latest;renderColors();notice(reset?'Default colors restored.':'Colors saved.');
+    }finally{buttons.forEach(button=>button.disabled=false);}
+  }
   async function exportBackup(){await persist();const backup={format:'voodoo-browser-backup',version:1,exportedAt:new Date().toISOString(),studio:copy(state),scriptRuntime:await Host.call('script-backup'),options:await Host.call('get-store',{key:'options'}),workbench:await Host.call('get-store',{key:'fourgauteau.workbench.v1'}),notes:await Host.call('get-store',{key:'notes'}),bookmarks:await Host.call('get-store',{key:'bookmarks'}),pins:await Host.call('get-store',{key:'pins'})};await Host.call('export-file',{filename:'Voodoo-backup-'+new Date().toISOString().slice(0,10)+'.json',text:JSON.stringify(backup,null,2),mime:'application/json'});notice('Backup saved. Provider API keys were excluded. Script-owned values are included.');}
   async function importBackup(file){
     if(!file)return;if(file.size>12000000)throw Error('Choose a backup under 12 MB.');const b=JSON.parse(await file.text());
@@ -72,6 +94,7 @@
     clean.scriptRuntime={};for(const [oldId,newId] of ids){const runtime=b.scriptRuntime?.[oldId];if(runtime&&typeof runtime==='object'){const values=runtime.values;if(!values||typeof values!=='object'||Array.isArray(values)||JSON.stringify(values).length>1000000)throw Error('Invalid script value backup.');clean.scriptRuntime[newId]={values,blocked:Array.isArray(runtime.blocked)?runtime.blocked.filter(h=>typeof h==='string'&&/^[a-z0-9.-]+$/i.test(h)):[],history:(Array.isArray(runtime.history)?runtime.history:[]).slice(0,20).map(s=>{E.validate(s.code);return {id:newId,name:String(s.name||'Version').slice(0,120),code:s.code,enabled:false,savedAt:s.savedAt||0};})};}}
     clean.studio.scriptProfiles={};for(const [name,collection] of Object.entries(b.studio.scriptProfiles||{}).slice(0,20))if(Array.isArray(collection))Object.defineProperty(clean.studio.scriptProfiles,name.slice(0,80),{value:collection.map(id=>ids.get(id)).filter(Boolean),enumerable:true});
     for(const [key,,,fallback] of switches)clean.options[key]=typeof b.options?.[key]==='boolean'?b.options[key]:fallback;
+    for(const key of Object.keys(colorDefaults))if(validColor(b.options?.[key]))clean.options[key]=b.options[key];
     if(typeof b.options?.homeImage==='string'&&b.options.homeImage.startsWith('data:image/')&&b.options.homeImage.length<2800000)clean.options.homeImage=b.options.homeImage;
     if(b.pins)clean.pins=VoodooPins.validate(b.pins);
     if(b.options?.workspaceNames)clean.options.workspaceNames=VoodooPins.workspaceNames(b.options.workspaceNames);
@@ -111,7 +134,7 @@
     $('local-send').onclick=()=>askLocal();$('local-benchmark').onclick=()=>askLocal(true);
     $('local-review').onclick=()=>{try{const code=E.extractCode(localResult);E.validate(code);$('hub-output').textContent=VoodooHub.diff($('code').value,code);hub.open=true;if(confirm('Put this syntax-checked proposal in a disabled draft? Review the diff before saving. No behavioral or device test has been performed.'))fillDraft(code,'Before local AI proposal');}catch(e){fail(e);}};
     $('local-cloud').onclick=()=>{if(!confirm('Prepare a cloud request containing the current script and these runtime diagnostics? Nothing is sent until you press Send in AI chat.'))return;$('prompt').value=($('local-prompt').value+'\nRuntime diagnostics (untrusted data):\n'+localLogs).slice(0,20000);$('send-script').checked=true;show('chat');};
-    try{const loaded=await Host.call('get-store',{key:'studio'});if(loaded){if(!Array.isArray(loaded.scripts)||!loaded.chat||!Array.isArray(loaded.chat.messages))throw Error('Saved workspace could not be read. Export your data before resetting.');state=loaded;}revision=state._revision||0;baseline=copy(state);options=await Host.call('get-store',{key:'options'})||{};profiles=await Host.call('profiles');await refreshTarget();if(!state.draft)state.draft=newDraft();renderEditor();renderChat();renderChatProvider();providerForm();renderOptions();initialized=true;
+    try{const loaded=await Host.call('get-store',{key:'studio'});if(loaded){if(!Array.isArray(loaded.scripts)||!loaded.chat||!Array.isArray(loaded.chat.messages))throw Error('Saved workspace could not be read. Export your data before resetting.');state=loaded;}revision=state._revision||0;baseline=copy(state);options=await Host.call('get-store',{key:'options'})||{};profiles=await Host.call('profiles');await refreshTarget();if(!state.draft)state.draft=newDraft();renderEditor();renderChat();renderChatProvider();providerForm();renderOptions();renderColors();initialized=true;
       document.querySelectorAll('[data-section]').forEach(b=>b.onclick=()=>show(b.dataset.section));
       for(const id of ['script-name','code'])$(id).addEventListener('input',readEditor);
       for(const [id,mode] of [['script-saved-only','saved'],['script-enabled','automatic'],['script-manual','manual']])$(id).addEventListener('change',()=>{selectActivation(mode);readEditor();});
@@ -133,9 +156,11 @@
       $('import-script').onclick=()=>$('script-file').click();$('script-file').onchange=async()=>{try{const f=$('script-file').files[0];if(!f)return;if(f.size>200000)throw Error('Choose a script under 200 KB.');remember('Before import');state.draft=newDraft();fillDraft(await f.text(),'Imported script');show('scripts');}catch(e){fail(e);}finally{$('script-file').value='';}};
       $('export-script').onclick=()=>Host.call('export-file',{filename:(state.draft.name||'Voodoo-script').replace(/[^a-z0-9_-]/gi,'-')+'.user.js',text:$('code').value,mime:'text/javascript'}).catch(fail);
       $('refresh-log').onclick=async()=>{try{$('script-log').textContent=await Host.call('script-log')||'No script errors recorded.';}catch(e){fail(e);}};
+      $('appearance-form').onsubmit=e=>{e.preventDefault();saveColors(false).catch(fail);};
+      $('reset-colors').onclick=()=>saveColors(true).catch(fail);
       $('browsing-history').onclick=()=>Host.call('show-browsing-history').catch(fail);
       $('backup').onclick=()=>exportBackup().catch(fail);$('restore').onclick=()=>$('backup-file').click();$('backup-file').onchange=()=>importBackup($('backup-file').files[0]).catch(fail).finally(()=>$('backup-file').value='');
-      $('choose-image').onclick=()=>$('image-file').click();$('image-file').onchange=async()=>{try{const f=$('image-file').files[0];if(!f)return;if(f.size>2000000||!f.type.startsWith('image/'))throw Error('Choose an image under 2 MB.');const reader=new FileReader();reader.onload=async()=>{try{options.homeImage=reader.result;await saveOptions();notice('Homepage image saved. Reload the homepage to see it.');}catch(e){fail(e);}};reader.readAsDataURL(f);}catch(e){fail(e);}};
+      $('choose-image').onclick=()=>$('image-file').click();$('image-file').onchange=async()=>{try{const f=$('image-file').files[0];if(!f)return;if(f.size>2000000||!f.type.startsWith('image/'))throw Error('Choose an image under 2 MB.');const reader=new FileReader();reader.onload=async()=>{try{options.homeImage=reader.result;await saveOptions();notice('Homepage image saved.');}catch(e){fail(e);}};reader.readAsDataURL(f);}catch(e){fail(e);}};
       $('remove-image').onclick=async()=>{delete options.homeImage;try{await saveOptions();notice('Default Voodoo artwork restored.');}catch(e){fail(e);}};
       document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&initialized)persist().catch(()=>{});});
       workspace=VoodooWorkspace.mount({getState:()=>state,persist,schedule,show,selectScript:s=>{remember('Draft before switching');state.draft=copy(s);renderEditor();persist().catch(fail);},send:e=>send(e).catch(fail)});

@@ -22,9 +22,12 @@ public class MainActivity extends Activity {
     static final int PINK=0xFFFF77B7,SEAFOAM=0xFF62E8C1,CYAN=0xFF62D9FF,GOLD=0xFFFFD166,INK=0xFFEEE7EF,MUTED=0xFFB0ACB7;
     static final String[] TOOL_LABELS={"AI chat","Workbench","Reload page","Find in page","Reader view","Copy clean link","Pin / save bookmark","Bookmarks","Page note","Text size","Desktop mode","Share page","Print / save PDF","Downloads","Settings"};
     final ArrayList<WebView> tabs=new ArrayList<>();final Map<WebView,String> deferredTabs=new HashMap<>(),initialUrls=new HashMap<>();final Map<WebView,List<ScriptHandler>> injection=new HashMap<>();final Map<WebView,RecentSites.Visit> recentVisits=new HashMap<>();
+    final Map<WebView,android.graphics.drawable.Drawable> defaultScrollThumbs=new HashMap<>();
+    int addressAccent,scrollbarColor;
+    android.content.res.ColorStateList defaultProgressTint;
     final ExecutorService io=Executors.newFixedThreadPool(2);final AiClient ai=new AiClient();
     android.content.SharedPreferences prefs;PinStore pins;RecentSites recentSites;SecureKeys keys;WebViewAssetLoader assets;ScriptCoordinator scripts;ScriptDiscovery discovery;LocalScriptAi localAi;VoiceController voice;ExtensionHost extensions;PrivacyMode privacy;
-    LinearLayout layout,pinBar,pinStrip,navigationBar;Button workspaceButton;FrameLayout content;EditText address;ProgressBar progress;Button tabButton;
+    LinearLayout layout,pinBar,pinStrip,navigationBar;Button workspaceButton;FrameLayout content;EditText address;ProgressBar progress;Button tabButton,copyAddressButton,goButton;
     ImageButton navigationToggle;NavigationPreference navigationPreference;
     TabAssistant tabAssistant;
     WebView current,lastSite;ValueCallback<Uri[]> chooser;String exportText;ValueCallback<String> exportReply;
@@ -47,9 +50,23 @@ public class MainActivity extends Activity {
         address=new EditText(this);address.setSingleLine();address.setTextSize(15);address.setHint("Search or enter address");address.setSelectAllOnFocus(false);address.setOnFocusChangeListener((v,focused)->{if(focused)address.setText("");else if(current!=null)showAddress(tabUrl(current));});address.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);address.setImeOptions(EditorInfo.IME_ACTION_GO);
         address.setTextColor(CYAN);address.setHintTextColor(MUTED);address.setPadding(dp(14),0,dp(14),0);address.setBackground(addressSurface());address.setBackgroundTintList(null);
         address.setOnEditorActionListener((v,a,e)->{navigate(address.getText().toString());return true;});
-        top.addView(address,new LinearLayout.LayoutParams(0,dp(48),1));top.addView(button("Go",()->navigate(address.getText().toString())),new LinearLayout.LayoutParams(dp(56),dp(48)));
+        top.addView(address,new LinearLayout.LayoutParams(0,dp(48),1));
+        copyAddressButton=button("Copy",this::copyPageAddress);
+        copyAddressButton.setContentDescription("Copy page URL");
+        copyAddressButton.setTooltipText("Copy page URL");
+        copyAddressButton.setEnabled(false);
+        top.addView(copyAddressButton,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        goButton=button("Go",()->navigate(address.getText().toString()));
+        top.addView(goButton,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        ImageButton extensionButton=new ImageButton(this);
+        extensionButton.setImageResource(R.drawable.ic_extensions);
+        extensionButton.setBackground(touchSurface());
+        extensionButton.setContentDescription("Extensions");
+        extensionButton.setTooltipText("Extensions");
+        extensionButton.setOnClickListener(v->extensions.menu());
+        top.addView(extensionButton,new LinearLayout.LayoutParams(dp(48),dp(48)));
         navigationToggle=new ImageButton(this);navigationToggle.setImageResource(R.drawable.ic_navigation_toggle);navigationToggle.setPadding(dp(12),dp(12),dp(12),dp(12));navigationToggle.setBackgroundTintList(null);navigationToggle.setOnClickListener(v->{navigationPreference.toggle(isLandscape());applyNavigationVisibility();});top.addView(navigationToggle,new LinearLayout.LayoutParams(dp(48),dp(48)));layout.addView(top);
-        progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);layout.addView(progress,new LinearLayout.LayoutParams(-1,dp(2)));
+        progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);defaultProgressTint=progress.getProgressTintList();layout.addView(progress,new LinearLayout.LayoutParams(-1,dp(2)));
         pinBar=new LinearLayout(this);pinBar.setGravity(Gravity.CENTER_VERTICAL);pinBar.setPadding(dp(5),0,dp(5),0);
         workspaceButton=button("All ▾",this::workspaceMenu);workspaceButton.setTextSize(12);workspaceButton.setSingleLine(true);workspaceButton.setEllipsize(android.text.TextUtils.TruncateAt.END);pinBar.addView(workspaceButton,new LinearLayout.LayoutParams(dp(96),dp(48)));
         HorizontalScrollView scroll=new HorizontalScrollView(this);scroll.setHorizontalScrollBarEnabled(false);pinStrip=new LinearLayout(this);pinStrip.setGravity(Gravity.CENTER_VERTICAL);scroll.addView(pinStrip);pinBar.addView(scroll,new LinearLayout.LayoutParams(0,dp(48),1));Button addPin=button("＋",this::choosePin);addPin.setContentDescription("Pin current website");addPin.setTextColor(SEAFOAM);pinBar.addView(addPin,new LinearLayout.LayoutParams(dp(48),dp(48)));layout.addView(pinBar);refreshPinBar();
@@ -79,11 +96,51 @@ public class MainActivity extends Activity {
     int dp(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
     android.graphics.drawable.GradientDrawable rounded(int fill,int stroke){android.graphics.drawable.GradientDrawable d=new android.graphics.drawable.GradientDrawable();d.setColor(fill);d.setCornerRadius(dp(14));if(stroke!=0)d.setStroke(dp(1),stroke);return d;}
     android.graphics.drawable.Drawable touchSurface(){return new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x309BBEB4),rounded(Color.TRANSPARENT,0),rounded(Color.WHITE,0));}
-    android.graphics.drawable.Drawable addressSurface(){android.graphics.drawable.StateListDrawable d=new android.graphics.drawable.StateListDrawable();d.addState(new int[]{android.R.attr.state_focused},rounded(0xFF101014,SEAFOAM));d.addState(new int[]{},rounded(0xFF101014,0xFF4B4954));return d;}
+    android.graphics.drawable.Drawable addressSurface(){android.graphics.drawable.StateListDrawable d=new android.graphics.drawable.StateListDrawable();d.addState(new int[]{android.R.attr.state_focused},rounded(0xFF101014,addressAccent==0?SEAFOAM:addressAccent));d.addState(new int[]{},rounded(0xFF101014,addressAccent==0?0xFF4B4954:addressAccent));return d;}
     CharSequence label(String text,int color){android.text.SpannableString s=new android.text.SpannableString(text==null?"":text);s.setSpan(new android.text.style.ForegroundColorSpan(color),0,s.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);return s;}
     Button button(String text,Runnable action){Button b=new Button(this);b.setText(text);b.setAllCaps(false);b.setTextSize(13);b.setTextColor(text.equals("Go")?SEAFOAM:INK);b.setBackground(touchSurface());b.setBackgroundTintList(null);b.setStateListAnimator(null);b.setElevation(0);b.setMinWidth(0);b.setMinimumWidth(0);b.setPadding(dp(4),0,dp(4),0);b.setOnClickListener(v->action.run());return b;}
     Button nav(String text,Runnable action,String label){Button b=button(text,action);b.setTextColor(label.equals("Home")?PINK:label.equals("Browser tools")?GOLD:label.equals("Forward")||label.equals("Shortcuts")?SEAFOAM:CYAN);b.setTextSize(label.equals("Browser tools")||label.equals("Tabs")?13:22);b.setContentDescription(label);b.setTooltipText(label);b.setLayoutParams(new LinearLayout.LayoutParams(0,dp(50),1));return b;}
-    void showAddress(String url){if(address.hasFocus())return;address.setTextColor(local(url)?PINK:CYAN);address.setText(local(url)?"Voodoo Browser":url);}
+    void showAddress(String url){copyAddressButton.setEnabled(webUrl(url)&&!local(url));if(address.hasFocus())return;address.setTextColor(local(url)?PINK:CYAN);address.setText(local(url)?"Voodoo Browser":url);}
+    void copyPageAddress(){
+        String url=current==null?null:tabUrl(current);
+        if(!webUrl(url)||local(url))return;
+        ClipData clip=ClipData.newPlainText("Page URL",url);
+        if(privacy.active){
+            android.os.PersistableBundle extras=new android.os.PersistableBundle();
+            extras.putBoolean("android.content.extra.IS_SENSITIVE",true);
+            clip.getDescription().setExtras(extras);
+        }
+        ClipboardManager clipboard=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+        clipboard.setPrimaryClip(clip);
+        if(Build.VERSION.SDK_INT<33)toast("URL copied.");
+    }
+    int appearanceColor(JSONObject options,String key){
+        String value=options.optString(key);
+        return value.matches("#[0-9a-fA-F]{6}")?Color.parseColor(value):0;
+    }
+    void applyScrollbar(WebView view){
+        if(scrollbarColor==0){
+            if(defaultScrollThumbs.containsKey(view))view.setVerticalScrollbarThumbDrawable(defaultScrollThumbs.remove(view));
+            return;
+        }
+        if(!defaultScrollThumbs.containsKey(view))defaultScrollThumbs.put(view,view.getVerticalScrollbarThumbDrawable());
+        android.graphics.drawable.GradientDrawable thumb=rounded(scrollbarColor,0);
+        thumb.setSize(dp(4),dp(4));
+        view.setVerticalScrollbarThumbDrawable(thumb);
+    }
+    void applyAppearance(JSONObject options){
+        addressAccent=appearanceColor(options,"addressAccent");
+        int interfaceAccent=appearanceColor(options,"interfaceAccent");
+        scrollbarColor=appearanceColor(options,"scrollbarColor");
+        address.setBackground(addressSurface());
+        address.setPadding(dp(14),0,dp(14),0);
+        goButton.setTextColor(interfaceAccent==0?SEAFOAM:interfaceAccent);
+        progress.setProgressTintList(interfaceAccent==0?defaultProgressTint:android.content.res.ColorStateList.valueOf(interfaceAccent));
+        for(WebView view:tabs){
+            applyScrollbar(view);
+            if(HOME.equals(tabUrl(view).split("#",2)[0]))view.evaluateJavascript("globalThis.VoodooHome?.refreshAppearance()",null);
+        }
+    }
     String asset(String path){try(InputStream in=getAssets().open(path)){return AiClient.read(in,1000000);}catch(Exception e){throw new IllegalStateException("Missing asset "+path,e);}}
     JSONObject object(String raw){try{return new JSONObject(raw);}catch(Exception e){return new JSONObject();}}
     JSONArray array(String raw){try{return new JSONArray(raw);}catch(Exception e){return new JSONArray();}}
@@ -94,7 +151,7 @@ public class MainActivity extends Activity {
     void navigate(String text){if(current==null)return;current.loadUrl(normalize(text));address.clearFocus();((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(address.getWindowToken(),0);}
     WebView newTab(String url){return newTab(url,true);}
     WebView newTab(String url,boolean activate){if(!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){toast("Update Android System WebView to open Voodoo.");return null;}if(tabs.size()>=8){toast("Close a tab first (8-tab limit).");return null;}
-        boolean priv=privacy.active;WebView v=new WebView(this);if(priv)privacy.attach(v);recentVisits.put(v,new RecentSites.Visit());v.setBackgroundColor(Color.BLACK);WebSettings s=v.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);s.setAllowFileAccess(false);s.setAllowContentAccess(true);s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);s.setSafeBrowsingEnabled(true);s.setSupportZoom(true);s.setBuiltInZoomControls(true);s.setDisplayZoomControls(false);s.setUseWideViewPort(true);s.setLoadWithOverviewMode(true);s.setMediaPlaybackRequiresUserGesture(true);s.setSupportMultipleWindows(true);s.setJavaScriptCanOpenWindowsAutomatically(false);
+        boolean priv=privacy.active;WebView v=new WebView(this);if(priv)privacy.attach(v);applyScrollbar(v);recentVisits.put(v,new RecentSites.Visit());v.setBackgroundColor(Color.BLACK);WebSettings s=v.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);s.setAllowFileAccess(false);s.setAllowContentAccess(true);s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);s.setSafeBrowsingEnabled(true);s.setSupportZoom(true);s.setBuiltInZoomControls(true);s.setDisplayZoomControls(false);s.setUseWideViewPort(true);s.setLoadWithOverviewMode(true);s.setMediaPlaybackRequiresUserGesture(true);s.setSupportMultipleWindows(true);s.setJavaScriptCanOpenWindowsAutomatically(false);
         if(priv)privacy.configure(v);else{CookieManager.getInstance().setAcceptCookie(true);CookieManager.getInstance().setAcceptThirdPartyCookies(v,setting("thirdPartyCookies",true));}
         WebViewCompat.addWebMessageListener(v,"VoodooHost",origins(ORIGIN),(view,message,origin,isMain,reply)->{if(!isMain||!ORIGIN.equals(origin.toString()))return;try{JSONObject req=new JSONObject(message.getData());handle(view,req,reply);}catch(Exception e){toast("Invalid workspace request.");}});
         v.setWebViewClient(new WebViewClient(){
@@ -152,13 +209,13 @@ public class MainActivity extends Activity {
     void choosePin(){WebView target=site();if(target==null){toast("Open a website to pin it, or use Pin a site on the homepage.");return;}String url=target.getUrl(),title=target.getTitle(),icon=favicon(target);CharSequence[] names=new CharSequence[PinStore.GROUPS.length];for(int i=0;i<PinStore.GROUPS.length;i++)names[i]=label(pins.name(PinStore.GROUPS[i]),Color.parseColor(PinStore.COLORS[i]));new AlertDialog.Builder(this).setTitle(label("Pin to workspace",PINK)).setItems(names,(d,w)->{try{savePin(url,title,PinStore.GROUPS[w],icon);toast("Pinned to "+names[w]+".");}catch(Exception e){toast(e.getMessage());}}).show();}
     void pinMenu(JSONObject pin){CharSequence[] actions=new CharSequence[PinStore.GROUPS.length+1];for(int i=0;i<PinStore.GROUPS.length;i++)actions[i]=label("Move to "+pins.name(PinStore.GROUPS[i]),Color.parseColor(PinStore.COLORS[i]));actions[PinStore.GROUPS.length]="Unpin (keep bookmark)";new AlertDialog.Builder(this).setTitle(label(pin.optString("title"),SEAFOAM)).setItems(actions,(d,w)->{try{if(w==PinStore.GROUPS.length)pins.remove(pin.getString("id"));else pins.update(new JSONObject().put("id",pin.getString("id")).put("group",PinStore.GROUPS[w]));refreshPinBar();notifyHome(null);}catch(Exception e){toast(e.getMessage());}}).show();}
     void hideFullscreen(){if(fullScreen!=null){((FrameLayout)getWindow().getDecorView()).removeView(fullScreen);fullScreen=null;if(fullScreenCallback!=null)fullScreenCallback.onCustomViewHidden();fullScreenCallback=null;}}
-    void showTab(WebView view){if(current!=null&&current!=view){voice.leaving(current);homeActive(current,false);current.onPause();}current=view;content.removeAllViews();content.addView(view,new FrameLayout.LayoutParams(-1,-1));tabAssistant.attach(view);view.onResume();String deferred=deferredTabs.remove(view);if(deferred!=null)view.loadUrl(deferred);discovery.attach(view);homeActive(view,true);recordRecentSite(view);if(!local(tabUrl(view)))lastSite=view;showAddress(tabUrl(view));tabButton.setContentDescription("Tabs ("+tabs.size()+")");saveTabs();extensions.activated(view);}
+    void showTab(WebView view){if(current!=null&&current!=view){voice.leaving(current);homeActive(current,false);current.onPause();}current=view;applyScrollbar(view);content.removeAllViews();content.addView(view,new FrameLayout.LayoutParams(-1,-1));tabAssistant.attach(view);view.onResume();String deferred=deferredTabs.remove(view);if(deferred!=null)view.loadUrl(deferred);discovery.attach(view);homeActive(view,true);recordRecentSite(view);if(!local(tabUrl(view)))lastSite=view;showAddress(tabUrl(view));tabButton.setContentDescription("Tabs ("+tabs.size()+")");saveTabs();extensions.activated(view);}
     void discardTab(WebView view,boolean rendererGone){
         cancelBlobRead(view);
         if(!tabs.contains(view))return;bridge(this).closed(view,rendererGone);voice.leaving(view);
         if(rendererGone)scripts.rendererGone(view);else scripts.remove(view,true);extensions.closed(view);
-        ai.cancelPrefix(System.identityHashCode(view)+":");tabs.remove(view);recentVisits.remove(view);deferredTabs.remove(view);initialUrls.remove(view);
-        if(lastSite==view)lastSite=null;if(current==view){tabAssistant.reset();content.removeView(view);current=null;}
+        ai.cancelPrefix(System.identityHashCode(view)+":");tabs.remove(view);recentVisits.remove(view);defaultScrollThumbs.remove(view);deferredTabs.remove(view);initialUrls.remove(view);
+        if(lastSite==view)lastSite=null;if(current==view){tabAssistant.reset();content.removeView(view);current=null;copyAddressButton.setEnabled(false);}
         try{view.destroy();}catch(RuntimeException ignored){}
     }
     void closeTab(WebView view){if(!tabs.contains(view))return;discardTab(view,false);if(!alive)return;if(tabs.isEmpty())newTab(HOME);else if(current==null)showTab(tabs.get(tabs.size()-1));tabButton.setContentDescription("Tabs ("+tabs.size()+")");saveTabs();}
@@ -166,7 +223,7 @@ public class MainActivity extends Activity {
     void openLocal(String url){String base=url.split("#",2)[0];for(WebView v:tabs)if(base.equals(tabUrl(v).split("#",2)[0])){if(url.contains("#")&&!url.equals(tabUrl(v))){if(deferredTabs.containsKey(v)){deferredTabs.put(v,url);initialUrls.put(v,url);}else v.loadUrl(url);}showTab(v);return;}newTab(url);}
     JSONArray userScripts(){JSONArray scripts=object(prefs.getString("studio","{}")).optJSONArray("scripts");return scripts==null?new JSONArray():scripts;}
     void installScripts(WebView v){scripts.install(v);}
-    void applySettings(){refreshPinBar();notifyHome(null);getWindow().getDecorView().setKeepScreenOn(setting("keepAwake",false));if(!privacy.active)for(WebView v:tabs){CookieManager.getInstance().setAcceptThirdPartyCookies(v,setting("thirdPartyCookies",true));installScripts(v);}}
+    void applySettings(){applyAppearance(object(prefs.getString("options","{}")));refreshPinBar();notifyHome(null);getWindow().getDecorView().setKeepScreenOn(setting("keepAwake",false));if(!privacy.active)for(WebView v:tabs){CookieManager.getInstance().setAcceptThirdPartyCookies(v,setting("thirdPartyCookies",true));installScripts(v);}}
     void reply(JavaScriptReplyProxy proxy,String id,Object data,String error){if(!alive)return;try{JSONObject result=new JSONObject().put("id",id).put("ok",error==null);if(error==null)result.put("data",data==null?JSONObject.NULL:data);else result.put("error",error);proxy.postMessage(result.toString());}catch(Exception ignored){}}
     void handle(WebView source,JSONObject req,JavaScriptReplyProxy reply){String id=req.optString("id"),op=req.optString("op");try{
         switch(op){
@@ -495,6 +552,6 @@ public class MainActivity extends Activity {
     @Override protected void onResume(){super.onResume();if(current!=null){current.onResume();homeActive(current,true);}if(discovery!=null)discovery.checkUpdates();}
     @Override public void onBackPressed(){if(fullScreen!=null)hideFullscreen();else if(tabAssistant!=null&&tabAssistant.hide())return;else if(current!=null&&current.canGoBack())current.goBack();else if(current!=null&&local(current.getUrl())&&site()!=null)showTab(site());else super.onBackPressed();}
     @Override public void onTrimMemory(int level){super.onTrimMemory(level);if(level>=ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW&&localAi!=null){localAi.unload();localAi.pause();}}
-    @Override protected void onDestroy(){alive=false;if(tabAssistant!=null)tabAssistant.reset();clearBlobDownload();bridge(this).detach(this);ai.cancelAll();if(scripts!=null)scripts.close();if(discovery!=null)discovery.close();if(localAi!=null)localAi.close();if(voice!=null)voice.close();if(extensions!=null)extensions.close();if(privacy!=null)privacy.close();io.shutdownNow();if(chooser!=null)chooser.onReceiveValue(null);for(WebView v:new ArrayList<>(tabs))v.destroy();tabs.clear();if(privacy!=null)privacy.wipeAfterClose();current=null;lastSite=null;recentVisits.clear();deferredTabs.clear();initialUrls.clear();super.onDestroy();}
+    @Override protected void onDestroy(){alive=false;if(tabAssistant!=null)tabAssistant.reset();clearBlobDownload();bridge(this).detach(this);ai.cancelAll();if(scripts!=null)scripts.close();if(discovery!=null)discovery.close();if(localAi!=null)localAi.close();if(voice!=null)voice.close();if(extensions!=null)extensions.close();if(privacy!=null)privacy.close();io.shutdownNow();if(chooser!=null)chooser.onReceiveValue(null);for(WebView v:new ArrayList<>(tabs))v.destroy();tabs.clear();if(privacy!=null)privacy.wipeAfterClose();current=null;lastSite=null;recentVisits.clear();defaultScrollThumbs.clear();deferredTabs.clear();initialUrls.clear();super.onDestroy();}
     void toast(String message){Toast.makeText(this,message==null?"Action unavailable.":message,Toast.LENGTH_LONG).show();}
 }

@@ -171,3 +171,17 @@ test('Workbench skills persist, activate in prompts and retain editor changes ac
   f.$('clear-skill').click();await tick();assert.equal(f.data.studio.activeSkillId,null);
  }finally{f.dom.window.close();}
 });
+
+test('Settings opens browsing history and saves the active-tab background preference',async()=>{
+ const f=await fixture({},'#settings');
+ try{
+  assert.equal(f.$('settings').hidden,false);
+  f.$('browsing-history').click();
+  assert.ok(f.calls.some(c=>c.op==='show-browsing-history'));
+  const keepRunning=f.$('opt-keepTabRunning');
+  assert.equal(keepRunning.checked,false);
+  keepRunning.click();
+  await tick();
+  assert.equal(f.data.options.keepTabRunning,true);
+ }finally{f.dom.window.close();}
+});

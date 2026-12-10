@@ -19,7 +19,7 @@ test('Favorites load, add, open, filter and remain after refresh; search clears 
 async function fixture(recentSites=[]){
  const dom=new JSDOM(fs.readFileSync(path.join(root,'home.html'),'utf8'),{url:'https://appassets.androidplatform.net/assets/home.html',runScripts:'outside-only'}),w=dom.window,data={pins:[sample()],names:{...P.names},active:'all',recentSites},calls=[],globeCalls=[];let callbacks;
  w.matchMedia=()=>({matches:false});w.HTMLElement.prototype.scrollIntoView=()=>{};w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};w.HTMLDialogElement.prototype.close=function(){this.open=false;};
- w.Host={call:async(op,a={})=>{calls.push({op,a});if(op==='pins')return structuredClone(data);if(op==='recent-sites')return structuredClone(data.recentSites);if(op==='get-store')return {};if(op==='set-workspace'){data.active=a.group;return true;}if(op==='pin-site'){const pin={...a,id:'pin-'+(data.pins.length+1),lat:0,lon:0};data.pins.push(pin);return pin;}if(op==='update-pin'){const p=data.pins.find(p=>p.id===a.pin.id);Object.assign(p,a.pin);return p;}if(op==='delete-pin'){data.pins=data.pins.filter(p=>p.id!==a.pinId);return true;}if(op==='rename-workspaces'){data.names=a.names;return true;}if(op==='open-workspace')return {opened:data.pins.length,remaining:0};return true;}};
+ w.Host={call:async(op,a={})=>{calls.push({op,a});if(op==='pins')return structuredClone(data);if(op==='recent-sites')return structuredClone(data.recentSites);if(op==='get-store')return structuredClone(data.options||{});if(op==='set-workspace'){data.active=a.group;return true;}if(op==='pin-site'){const pin={...a,id:'pin-'+(data.pins.length+1),lat:0,lon:0};data.pins.push(pin);return pin;}if(op==='update-pin'){const p=data.pins.find(p=>p.id===a.pin.id);Object.assign(p,a.pin);return p;}if(op==='delete-pin'){data.pins=data.pins.filter(p=>p.id!==a.pinId);return true;}if(op==='rename-workspaces'){data.names=a.names;return true;}if(op==='open-workspace')return {opened:data.pins.length,remaining:0};return true;}};
  w.VoodooGlobe={create:async(_,options)=>{callbacks=options;return {setPins:(pins,id)=>globeCalls.push({pins,id}),select:()=>{},move:()=>{},rotate:()=>{},setActive:()=>{}};}};
  w.eval(fs.readFileSync(path.join(root,'pins.js'),'utf8'));w.eval(fs.readFileSync(path.join(root,'home.js'),'utf8'));await tick();return {dom,w,data,calls,globeCalls,callbacks,$:id=>w.document.getElementById(id)};
 }
@@ -88,4 +88,21 @@ test('failed recent-site refresh retains working cards and exposes a retry',asyn
  assert.equal(f.$('recent-retry').hidden,true);assert.equal(f.$('recent-sites').children.length,0);
  assert.equal(f.$('recent-status').textContent,'Sites you visit will appear here.');
  f.dom.window.close();
+});
+
+test('homepage refreshes custom artwork and restores its default size on reset',async()=>{
+ const f=await fixture();
+ try{
+  const image=f.$('home-image');
+  assert.equal(image.parentElement.classList.contains('custom-art'),false);
+  f.data.options={homeImage:'data:image/png;base64,example',addressAccent:'#4488cc'};
+  await f.w.VoodooHome.refreshAppearance();
+  assert.equal(image.parentElement.classList.contains('custom-art'),true);
+  assert.equal(image.getAttribute('src'),f.data.options.homeImage);
+  assert.equal(f.w.document.documentElement.style.getPropertyValue('--search-outline'),'#4488cc');
+  f.data.options={};
+  await f.w.VoodooHome.refreshAppearance();
+  assert.equal(image.parentElement.classList.contains('custom-art'),false);
+  assert.equal(image.getAttribute('src'),'branding/voodoo-cutout.png');
+ }finally{f.dom.window.close();}
 });

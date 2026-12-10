@@ -81,9 +81,21 @@ document.addEventListener('DOMContentLoaded',()=>{
   $('rename').onclick=()=>{$('name-fields').replaceChildren();for(const group of P.groups.filter(g=>g!=='favorites')){const label=document.createElement('label');label.textContent=group[0].toUpperCase()+group.slice(1);label.prepend(dot(group));const input=document.createElement('input');input.id='name-'+group;input.value=state.names[group];input.maxLength=20;input.required=true;label.append(input);$('name-fields').append(label);}$('names-error').textContent='';$('names-dialog').showModal();};
   $('names-form').onsubmit=async e=>{e.preventDefault();try{const names={favorites:'Favorites'};for(const group of P.groups.filter(g=>g!=='favorites')){names[group]=$('name-'+group).value.trim();if(!names[group])throw Error('Give each workspace a name.');}await Host.call('rename-workspaces',{names});$('names-dialog').close();await refresh();}catch(e){$('names-error').textContent=e.message;}};
   addEventListener('hashchange',()=>{if(['#favorites','#saved'].includes(location.hash))refreshFavorites().then(()=>$('workspace-title').scrollIntoView({block:'start'})).catch(fail);});
-  globalThis.VoodooHome={refreshPins:id=>refresh(id).catch(fail),refreshRecentSites,setActive:value=>{active=value;globe?.setActive(value);if(value){refreshFavorites().catch(fail);refreshRecentSites();}}};
+  async function refreshAppearance(){
+    const options=await Host.call('get-store',{key:'options'});
+    const image=$('home-image'),custom=options?.homeImage?.startsWith('data:image/');
+    image.src=custom?options.homeImage:'branding/voodoo-cutout.png';
+    image.alt=custom?'Custom homepage image':'VOODOO BROWSER — an embroidered globe with colorful pins';
+    image.parentElement.classList.toggle('custom-art',Boolean(custom));
+    const style=document.documentElement.style;
+    for(const [key,property] of [['addressAccent','--search-outline'],['interfaceAccent','--brand-pink'],['scrollbarColor','--custom-scrollbar']]){
+      const color=options?.[key];
+      if(typeof color==='string'&&/^#[0-9a-f]{6}$/i.test(color))style.setProperty(property,key==='scrollbarColor'?color+' transparent':color);else style.removeProperty(property);
+    }
+  }
+  globalThis.VoodooHome={refreshPins:id=>refresh(id).catch(fail),refreshRecentSites,refreshAppearance:()=>refreshAppearance().catch(fail),setActive:value=>{active=value;globe?.setActive(value);if(value){refreshFavorites().catch(fail);refreshRecentSites();}}};
   refreshFavorites().catch(fail);
   refreshRecentSites();
-  Host.call('get-store',{key:'options'}).then(o=>{if(o?.homeImage?.startsWith('data:image/'))$('home-image').src=o.homeImage;}).catch(fail);
+  refreshAppearance().catch(fail);
   VoodooGlobe.create($('globe'),{onSelect:id=>{selected=id;render();globe?.select(id);const pin=state.pins.find(p=>p.id===id);$('globe-caption').textContent=pin?pin.title+' · '+state.names[pin.group]:'';},onMove:async(id,lat,lon)=>{try{await Host.call('update-pin',{pin:{id,lat,lon}});cancelMove();await refresh(id);$('status').textContent='Pin placed.';}catch(e){fail(e);}}}).then(instance=>{globe=instance;globe.setPins(visible());globe.setActive(active);globe.rotate(rotating);}).catch(()=>{const img=document.createElement('img');img.src='branding/voodoo-cutout.png';img.alt='Embroidered Voodoo globe';img.className='globe-fallback';$('globe').prepend(img);$('rotate').hidden=true;cancelMove();});
 });

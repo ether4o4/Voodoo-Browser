@@ -65,7 +65,8 @@ final class ExtensionHost {
         boolean has(String permission){return apis.contains(permission);}
     }
     static final class Endpoint {
-        Ext ext;WebView view;JavaScriptReplyProxy proxy;String kind,url="";int frameId;long seen=System.nanoTime();
+        Ext ext;WebView view;JavaScriptReplyProxy proxy;String kind,url="";int frameId;
+        final Set<String> storageSubscriptions=new HashSet<>();long seen=System.nanoTime();
     }
     static final class Pending {
         JavaScriptReplyProxy proxy;String id,replyId,op;Runnable timeout;Set<Endpoint> waiting=new HashSet<>();JSONArray results=new JSONArray();boolean done;Endpoint single;String error;
@@ -298,7 +299,13 @@ final class ExtensionHost {
         for(Pending q:new ArrayList<>(pending.values()))if(q.waiting.remove(p))settle(q);
         for(Map.Entry<String,Port> en:new ArrayList<>(ports.entrySet())){Port port=en.getValue();if(port.opener==p){for(Endpoint r:port.receivers)send(r,"port-disconnect",new JSONObject(),en.getKey());ports.remove(en.getKey());}else if(port.receivers.remove(p)&&port.receivers.isEmpty()){send(port.opener,"port-disconnect",new JSONObject(),en.getKey());ports.remove(en.getKey());}}
     }
-    void broadcastTabs(String type,JSONArray args){for(Endpoint p:new ArrayList<>(endpoints))if(!p.kind.equals("content"))try{p.proxy.postMessage(new JSONObject().put("event","tabs").put("type",type).put("args",args).toString());}catch(Exception ignored){}}
+    void broadcastTabs(String type,JSONArray args){
+        try{
+            String payload=new JSONObject().put("event","tabs").put("type",type).put("args",args).toString();
+            for(Endpoint p:endpoints)if(!p.kind.equals("content"))postEvent(p,payload);
+        }catch(JSONException ignored){}
+    }
+    void postEvent(Endpoint endpoint,String payload){try{endpoint.proxy.postMessage(payload);}catch(RuntimeException ignored){}}
     void event(Ext e,String kind,JSONObject message){for(Endpoint p:new ArrayList<>(endpoints))if(p.ext==e&&(kind==null||p.kind.equals(kind)))try{p.proxy.postMessage(message.toString());}catch(Exception ignored){}}
     void send(Endpoint p,String event,JSONObject body,String portId){try{body.put("event",event);if(portId!=null)body.put("portId",portId);p.proxy.postMessage(body.toString());}catch(Exception ignored){}}
 
@@ -332,7 +339,7 @@ final class ExtensionHost {
             if(kind.equals("content")){
                 Uri actual=Uri.parse(self.url);
                 if(!Objects.equals(actual.getHost(),origin.getHost())&&!self.url.startsWith("about:")&&!self.url.startsWith("blob:")&&!self.url.startsWith("data:"))throw new Exception("Frame origin mismatch.");
-                if(!Arrays.asList("hello","bye","storage-get","storage-bytes","storage-set","storage-remove","storage-clear","send-message","connect","port-post","port-disconnect","respond","exec-result").contains(op))throw new Exception("chrome."+op+" is not available to content scripts.");
+                if(!Arrays.asList("hello","bye","storage-listen","storage-get","storage-bytes","storage-set","storage-remove","storage-clear","send-message","connect","port-post","port-disconnect","respond","exec-result").contains(op))throw new Exception("chrome."+op+" is not available to content scripts.");
                 if(op.equals("send-message")&&!"runtime".equals(req.optString("target")))throw new Exception("Content scripts can only message their extension.");
             }
             if(privateMode()&&(op.startsWith("tabs-")||op.equals("execute")||op.equals("windows-get")||op.equals("open-options")||op.equals("download")||op.equals("send-message")&&"tab".equals(req.optString("target"))||op.equals("connect")&&"tab".equals(req.optString("target")))){
@@ -381,7 +388,23 @@ final class ExtensionHost {
         switch(op){
             case "bg-ready":{if(self.kind.equals("background")&&e.lifecycle!=null){JSONObject l=e.lifecycle;e.lifecycle=null;try{self.proxy.postMessage(l.toString());}catch(Exception ignored){}}return;}
             case "bye":drop(self);return;
-            case "hello":reply(proxy,rid,new JSONObject().put("tabId",a.tabs.contains(self.view)?tabId(self.view):-1).put("frameId",self.frameId),null);return;
+            case "hello":{
+                JSONArray subscriptions=req.optJSONArray("storageSubscriptions");
+                self.storageSubscriptions.clear();
+                if(subscriptions!=null)for(int i=0;i<Math.min(subscriptions.length(),5);i++){
+                    String area=subscriptions.optString(i);
+                    if(storageSubscription(area))self.storageSubscriptions.add(area);
+                }
+                reply(proxy,rid,new JSONObject().put("tabId",a.tabs.contains(self.view)?tabId(self.view):-1).put("frameId",self.frameId),null);
+                return;
+            }
+            case "storage-listen":{
+                String area=req.getString("area");
+                if(storageSubscription(area)){
+                    if(req.optBoolean("listening"))self.storageSubscriptions.add(area);else self.storageSubscriptions.remove(area);
+                }
+                return;
+            }
             case "storage-get":case "storage-bytes":case "storage-set":case "storage-remove":case "storage-clear":
                 io.execute(()->handleStorage(e,req,op,proxy,rid));return;
             case "send-message":{
@@ -403,8 +426,20 @@ final class ExtensionHost {
                 if(to.isEmpty()){send(self,"port-disconnect",new JSONObject(),portId);return;}ports.put(portId,port);
                 for(Endpoint p:to)send(p,"connect",new JSONObject().put("name",req.optString("name")).put("sender",sender(self)),portId);return;
             }
-            case "port-post":{Port port=ports.get(req.getString("portId"));if(port==null)return;JSONObject body=new JSONObject().put("message",req.opt("message")==null?JSONObject.NULL:req.get("message"));
-                if(port.opener==self){for(Endpoint p:port.receivers)send(p,"port-message",new JSONObject(body.toString()),req.getString("portId"));}else if(port.receivers.contains(self))send(port.opener,"port-message",body,req.getString("portId"));return;}
+            case "port-post":{
+                String id=req.getString("portId");
+                Port port=ports.get(id);
+                if(port==null)return;
+                Object message=req.opt("message");
+                if(port.opener==self){
+                    String payload=new JSONObject().put("event","port-message").put("portId",id)
+                        .put("message",message==null?JSONObject.NULL:message).toString();
+                    for(Endpoint p:port.receivers)postEvent(p,payload);
+                }else if(port.receivers.contains(self)){
+                    send(port.opener,"port-message",new JSONObject().put("message",message==null?JSONObject.NULL:message),id);
+                }
+                return;
+            }
             case "port-disconnect":{String portId=req.getString("portId");Port port=ports.get(portId);if(port==null)return;
                 if(port.opener==self){for(Endpoint p:port.receivers)send(p,"port-disconnect",new JSONObject(),portId);ports.remove(portId);}
                 else if(port.receivers.remove(self)){send(port.opener,"port-disconnect",new JSONObject(),portId);ports.remove(portId);}return;}
@@ -542,6 +577,9 @@ final class ExtensionHost {
             out.put(new JSONObject().put("name",k).put("value",v).put("domain",u.getHost()).put("hostOnly",true).put("path","/").put("secure","https".equals(u.getScheme())).put("httpOnly",false).put("session",true).put("sameSite","unspecified").put("storeId","0"));}
         return out;
     }
+    private static boolean storageSubscription(String area){
+        return area.equals("all")||area.equals("local")||area.equals("sync")||area.equals("session")||area.equals("managed");
+    }
     // Storage objects and file writes are owned by the serial IO executor.
     private JSONObject area(Ext e,String name)throws Exception{
         switch(name){
@@ -563,7 +601,7 @@ final class ExtensionHost {
             if(op.equals("storage-get")||op.equals("storage-bytes")){
                 JSONObject selected=storageGet(store,req.opt("keys"));
                 Object data=op.equals("storage-get")?selected:selected.toString().getBytes(StandardCharsets.UTF_8).length;
-                postStorage(e,proxy,rid,data,null,null);
+                postStorage(e,proxy,rid,data,null,null,null);
                 return;
             }
             if(name.equals("managed"))throw new Exception("Managed storage is read-only.");
@@ -574,7 +612,11 @@ final class ExtensionHost {
                     String key=it.next();
                     Object value=items.get(key);
                     JSONObject change=new JSONObject().put("newValue",value);
-                    if(store.has(key))change.put("oldValue",store.get(key));
+                    if(store.has(key)){
+                        Object old=store.get(key);
+                        if(Objects.equals(old,value))continue;
+                        change.put("oldValue",old);
+                    }
                     next.put(key,value);
                     changes.put(key,change);
                 }
@@ -585,7 +627,7 @@ final class ExtensionHost {
                     if(next.has(key))changes.put(key,new JSONObject().put("oldValue",next.remove(key)));
                 }
             }
-            if(changes.length()==0){postStorage(e,proxy,rid,null,null,null);return;}
+            if(changes.length()==0){postStorage(e,proxy,rid,null,null,null,null);return;}
             String json=next.toString();
             long limit=name.equals("sync")?102400:(e.has("unlimitedStorage")?200L*1024*1024:10L*1024*1024);
             if(json.length()>limit)throw new Exception("QUOTA_BYTES quota exceeded");
@@ -602,13 +644,13 @@ final class ExtensionHost {
                 case "session":e.sessionStorage=next;break;
             }
             String event=new JSONObject().put("event","storage").put("area",name).put("changes",changes).toString();
-            postStorage(e,proxy,rid,null,null,event);
+            postStorage(e,proxy,rid,null,null,name,event);
         }catch(Exception ex){
             String error=ex.getMessage();
-            postStorage(e,proxy,rid,null,error==null?"Extension storage failed.":error,null);
+            postStorage(e,proxy,rid,null,error==null?"Extension storage failed.":error,null,null);
         }
     }
-    private void postStorage(Ext e,JavaScriptReplyProxy proxy,String rid,Object data,String error,String event){
+    private void postStorage(Ext e,JavaScriptReplyProxy proxy,String rid,Object data,String error,String area,String event){
         try{
             JSONObject result=new JSONObject().put("id",rid).put("ok",error==null);
             if(error==null)result.put("data",data==null?JSONObject.NULL:data);else result.put("error",error);
@@ -616,7 +658,9 @@ final class ExtensionHost {
             main.post(()->{
                 if(closed||exts.get(e.id)!=e||!e.enabled)return;
                 if(rid!=null&&!rid.isEmpty())try{proxy.postMessage(response);}catch(RuntimeException ignored){}
-                if(event!=null)for(Endpoint p:new ArrayList<>(endpoints))if(p.ext==e)try{p.proxy.postMessage(event);}catch(RuntimeException ignored){}
+                if(event!=null)for(Endpoint p:endpoints){
+                    if(p.ext==e&&(p.storageSubscriptions.contains("all")||p.storageSubscriptions.contains(area)))postEvent(p,event);
+                }
             });
         }catch(JSONException ignored){}
     }

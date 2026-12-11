@@ -33,15 +33,29 @@ function VoodooExtension(config, entries) {
       p.then(v => cb(v), e => { lastError = { message: String(e && e.message || e) }; try { cb(); } finally { lastError = null; } });
     };
   }
+  const storageSubscriptions = new Set();
   class Event {
-    constructor() { this.l = []; }
-    addListener(f) { if (typeof f === 'function' && !this.l.includes(f)) this.l.push(f); }
-    removeListener(f) { this.l = this.l.filter(x => x !== f); }
+    constructor(subscription) { this.l = []; this.subscription = subscription; }
+    addListener(f) {
+      if (typeof f !== 'function' || this.l.includes(f)) return;
+      this.l.push(f);
+      if (this.l.length === 1 && this.subscription) this.updateSubscription(true);
+    }
+    removeListener(f) {
+      if (!this.l.includes(f)) return;
+      this.l = this.l.filter(x => x !== f);
+      if (!this.l.length && this.subscription) this.updateSubscription(false);
+    }
+    updateSubscription(listening) {
+      if (listening) storageSubscriptions.add(this.subscription);
+      else storageSubscriptions.delete(this.subscription);
+      post('storage-listen', { area: this.subscription, listening });
+    }
     hasListener(f) { return this.l.includes(f); }
     hasListeners() { return this.l.length > 0; }
     emit(...a) { for (const f of this.l.slice()) try { f(...a); } catch (e) { console.error(e); } }
   }
-  const event = () => new Event();
+  const event = subscription => new Event(subscription);
 
   // ----- runtime messaging -----
   const onMessage = event(), onConnect = event(), onInstalled = event(), onStartup = event();
@@ -103,7 +117,7 @@ function VoodooExtension(config, entries) {
   if (isContent) Object.defineProperty(G, '__voodooExecDone', { value: (eid, result, error) => post('exec-result', { eid, result: result === undefined ? null : clone(result), error: error || undefined }) });
 
   // ----- storage -----
-  const storageChanged = event();
+  const storageChanged = event("all");
   function area(name) {
     return {
       get: api(keys => call('storage-get', { area: name, keys: keys === undefined ? null : keys })),
@@ -113,7 +127,7 @@ function VoodooExtension(config, entries) {
       clear: api(() => call('storage-clear', { area: name })),
       setAccessLevel: api(() => undefined),
       getKeys: api(() => call('storage-get', { area: name, keys: null }).then(o => Object.keys(o || {}))),
-      onChanged: event(), QUOTA_BYTES: 10485760
+      onChanged: event(name), QUOTA_BYTES: 10485760
     };
   }
   const areas = { local: area('local'), sync: area('sync'), session: area('session'), managed: area('managed') };
@@ -426,7 +440,7 @@ function VoodooExtension(config, entries) {
       if (e.run) whenReady(e.runAt || 'document_idle', () => { try { e.run.call(G); } catch (err) { console.error('[Voodoo extension ' + manifest.name + ']', err); } });
     }
   }
-  const hello = () => call('hello').then(info => { tabId = info.tabId; frameId = info.frameId; }, () => {});
+  const hello = () => call('hello', { storageSubscriptions: [...storageSubscriptions] }).then(info => { tabId = info.tabId; frameId = info.frameId; }, () => {});
   G.addEventListener('pagehide', () => post('bye'));
   G.addEventListener('pageshow', e => { if (e.persisted) hello(); });
   hello();

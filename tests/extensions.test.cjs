@@ -86,3 +86,20 @@ test('alarms fire on schedule from extension pages',async()=>{
  w.chrome.alarms.onAlarm.addListener(a=>fired.push(a.name));w.chrome.alarms.create('soon',{when:Date.now()+5});
  assert.equal((await w.chrome.alarms.getAll()).length,1);await tick();assert.deepEqual(fired,['soon']);assert.equal((await w.chrome.alarms.getAll()).length,0);
 });
+
+test('storage listeners subscribe only on first registration and unsubscribe after the last',()=>{
+ const {w,calls}=fixture();
+ const local=w.chrome.storage.local.onChanged;
+ const first=()=>{},second=()=>{};
+ local.addListener(first);
+ local.addListener(first);
+ local.addListener(second);
+ local.removeListener(first);
+ local.removeListener(second);
+ assert.deepEqual(calls.filter(c=>c.op==='storage-listen').map(c=>[c.area,c.listening]),[['local',true],['local',false]]);
+ w.chrome.storage.onChanged.addListener(first);
+ const restored=new w.Event('pageshow');
+ Object.defineProperty(restored,'persisted',{value:true});
+ w.dispatchEvent(restored);
+ assert.deepEqual(calls.filter(c=>c.op==='hello').at(-1).storageSubscriptions,['all']);
+});
